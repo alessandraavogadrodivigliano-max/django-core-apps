@@ -1,0 +1,478 @@
+import uuid
+import threading
+import base64
+from django.db import models,transaction
+from django_currentuser.db.models import CurrentUserField
+from django.core.validators import MinLengthValidator
+from core.models import BaseModel
+from decimal import Decimal
+from django.db.models.functions import Coalesce
+from django.core.exceptions import ValidationError
+from datetime import date, timedelta
+from django.db.models import Sum, Q, Window, F, Case, When, Value, DecimalField
+from django.contrib.postgres.fields import ArrayField
+from django.db.models.expressions import RawSQL
+from safedelete.models import HARD_DELETE
+
+class Categoria(models.Model):
+    nome = models.CharField(max_length=100)
+    parent = models.ForeignKey('self',on_delete=models.CASCADE,null=True,blank=True,
+                               related_name='children',verbose_name="Categoria Padre")
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+    id = models.CharField(primary_key=True, max_length=22, blank=True, editable=False,
+            validators=[MinLengthValidator(22, 'Il campo deve essere lungo esattamente 22 caratteri.')])
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    ins_user = CurrentUserField(related_name='%(app_label)s_%(class)s_ins')
+    mod_user = CurrentUserField(on_update=True,related_name='%(app_label)s_%(class)s_mod')
+    del_user = CurrentUserField(on_delete=models.SET_NULL,related_name='%(app_label)s_%(class)s_del',null=True)
+
+    objects = models.Manager()
+
+    class Meta:
+        managed = True
+        db_table = 'money"."categoria'
+        verbose_name = "Categoria"
+        verbose_name_plural = "Categorie"
+        # Ordina per nome di default, ma vedremo come ordinarle gerarchicamente nell'admin
+        ordering = ['nome']
+
+
+    def newPkeyValue(self):
+        uid = uuid.uuid1()
+        thr = threading.get_ident()
+        uidb = uuid.uuid3(uid, str(thr)).bytes
+        uidb64 = base64.urlsafe_b64encode(uidb).decode()[0:22]
+        return uidb64.replace('-', '_')
+
+    def save(self, *args, **kwargs):
+        # Esegue la tua routine dell'ID SOLO se è un nuovo record
+        if self._state.adding and not self.id:
+            self.id = self.newPkeyValue()
+        super().save(*args, **kwargs)
+
+    @property
+    def is_leaf(self):
+        """Ritorna True se la categoria non ha figli (è l'ultimo nodo)."""
+        return not self.children.exists()
+
+    @property
+    def nome_completo(self):
+        """Genera il percorso gerarchico completo: 'Root / Figlio / Nipote'."""
+        percorso = [self.nome]
+        corrente = self.parent
+        while corrente is not None:
+            percorso.insert(0, corrente.nome)
+            corrente = corrente.parent
+        return " / ".join(percorso)
+
+    def __str__(self):
+        return self.nome_completo
+
+class Soggetto(BaseModel):
+    denominazione = models.CharField(max_length=60,unique=True,)
+    anagrafica = models.ForeignKey('rubrica.Anagrafica', models.PROTECT, blank=True, null=True)
+    categoria_abituale = models.ForeignKey('Categoria', models.PROTECT, blank=True, null=True)
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+
+    def __str__(self):
+        return f"{self.denominazione}"
+
+    class Meta:
+        managed = True
+        db_table = 'money"."soggetto'
+        verbose_name = 'Soggetto'
+        verbose_name_plural = 'Soggetti'
+        ordering = ['denominazione']
+
+
+class ContoQuerySet(models.QuerySet):
+    def con_saldo(self):
+        """
+        Calcola il saldo totale usando SQL nativo per evitare conflitti di JOIN.
+        Garantisce compatibilità totale, nessun errore di compilazione e ordinamento perfetto.
+        """
+        sql_singolo_conto = """
+            COALESCE((SELECT SUM(importo) FROM money.movimento 
+                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'I'), 0.00) +
+            COALESCE((SELECT SUM(importo) FROM money.movimento 
+                    WHERE money.movimento.conto_destinazione_id = money.conto.id), 0.00) -
+            COALESCE((SELECT SUM(importo) FROM money.movimento 
+                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'P'), 0.00) -
+            COALESCE((SELECT SUM(importo) FROM money.movimento 
+                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'T'), 0.00) """
+
+
+        sql_conto_piu_appoggiati = """
+            COALESCE(( 
+                SELECT SUM(importo) FROM money.movimento 
+                WHERE (money.movimento.conto_id = money.conto.id OR money.movimento.conto_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
+                AND tipo = 'I' 
+            ), 0.00) +
+            COALESCE(( 
+                SELECT SUM(importo) FROM money.movimento 
+                WHERE (money.movimento.conto_destinazione_id = money.conto.id OR money.movimento.conto_destinazione_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
+            ), 0.00) -
+            COALESCE(( 
+                SELECT SUM(importo) FROM money.movimento 
+                WHERE (money.movimento.conto_id = money.conto.id OR money.movimento.conto_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
+                AND (tipo = 'P' OR tipo = 'T')
+            ), 0.00)
+        """
+        return self.annotate(_saldo_calcolato=RawSQL(sql_singolo_conto, []),
+                _saldo_reale_complessivo=RawSQL(sql_conto_piu_appoggiati, []))
+
+class Conto(BaseModel):
+    codice = models.CharField(max_length=15)
+    conto_appoggio = models.ForeignKey('self', models.DO_NOTHING, blank=True, null=True)
+    denominazione = models.CharField(max_length=50)
+    chiuso = models.BooleanField(blank=True, null=True, default=False)
+    tipo = models.ForeignKey('TipoConto', models.DO_NOTHING, blank=True, null=True)
+    old_id = models.CharField(max_length=22, unique=True, blank=True,null=True)
+    objects = ContoQuerySet.as_manager()
+
+    def __str__(self):
+        # Se il nome è presente (caso normale), mostra il nome reale nel breadcrumb e ovunque
+        if self.denominazione:
+            return str(self.denominazione)
+
+        # Fallback di sicurezza solo se l'oggetto è completamente vuoto o in creazione
+        return f"Nuovo Conto ({self.pk})" if self.pk else "Nuovo Conto"
+
+
+    def calcola_saldo(self) -> Decimal:
+        if hasattr(self, '_saldo_calcolato'):
+            return self._saldo_calcolato
+
+    def calcola_saldo_reale(self) -> Decimal:
+        if hasattr(self, '_saldo_reale_complessivo'):
+            return self._saldo_reale_complessivo
+
+
+    @property
+    def saldo(self) -> Decimal:
+        """Consente di accedere al saldo come se fosse un normale attributo: conto.saldo"""
+        return self.calcola_saldo()
+
+    @property
+    def saldo_reale(self) -> Decimal:
+        """Consente di accedere al saldo come se fosse un normale attributo: conto.saldo"""
+        return self.calcola_saldo_reale()
+
+    def get_date_settimana_corrente(self):
+        """Restituisce la data di inizio (Lunedì) e fine (Domenica) della settimana attuale"""
+        oggi = date.today()
+        lunedi = oggi - timedelta(days=oggi.weekday())
+        domenica = lunedi + timedelta(days=6)
+        return lunedi, domenica
+
+    def ottieni_estratto_conto(self, data_inizio=None, data_fine=None):
+        """
+        Restituisce i movimenti legati a questo conto, calcolando il saldo progressivo.
+        Se non vengono passate le date, usa quelle della settimana corrente.
+        """
+        if not data_inizio or not data_fine:
+            data_inizio, data_fine = self.get_date_settimana_corrente()
+
+        # Filtriamo i movimenti nell'intervallo di date che coinvolgono questo conto
+        movimenti = Movimento.objects.filter(
+            Q(conto=self) | Q(conto_destinazione=self)
+        ).filter(data__range=[data_inizio, data_fine])
+
+        valore_impatto = Case(
+            When(tipo='I', conto=self, then=F('importo')),
+            When(tipo='T', conto_destinazione=self, then=F('importo')),
+            When(tipo='P', conto=self, then=-F('importo')),
+            When(tipo='T', conto=self, then=-F('importo')),
+            default=Value(Decimal('0.00')),
+            output_field=DecimalField(max_digits=10, decimal_places=2)
+        )
+
+        return movimenti.annotate(
+            impatto=valore_impatto,
+            saldo_progressivo=Window(
+                expression=Sum('impatto'),
+                order_by=[F('data').asc(), F('id').asc()])).order_by('data', 'id')
+
+    class Meta:
+        managed = True
+        db_table = 'money"."conto'
+        verbose_name = 'Conto'
+        verbose_name_plural = 'Conti'
+
+class Mese(BaseModel):
+    anno = models.CharField(max_length=4,validators=[MinLengthValidator(4, 'Il campo deve essere lungo esattamente 4 caratteri.')])
+    mese = models.CharField(max_length=2, blank=True, null=True,validators=[MinLengthValidator(2, 'Il campo deve essere lungo esattamente 2 caratteri.')])
+    chiave = models.CharField(max_length=7, blank=True, null=True)
+    da_elaborare = models.BooleanField(blank=True, null=True)
+    chiuso = models.BooleanField(blank=True, null=True)
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+
+    def __str__(self):
+        return f"{self.anno} {self.mese}"
+
+    class Meta:
+        managed = True
+        db_table = 'money"."mese'
+        verbose_name = 'Mese'
+        verbose_name_plural = 'Mesi'
+
+    def save(self, *args, **kwargs):
+        if not self.chiave:
+            self.chiave ='%s-%s'%(self.anno,self.mese)
+        super().save(*args, **kwargs)
+
+
+    @classmethod
+    def getMese(cls, data):
+        try:
+            # Usiamo cls.objects e non self.objects
+            anno = str(data.year)
+            mese = '%02d' % data.month
+            chiave = '%s%s'%(anno,mese)
+            mese_info = cls.objects.select_for_update().get(chiave=chiave)
+        except cls.DoesNotExist:
+            # Se non esiste, lo creiamo
+            mese_info, created = cls.objects.get_or_create(chiave=chiave, defaults={'anno': anno, 'mese': mese,'da_elaborare':True,'chiuso':False})
+            # Applichiamo il lock subito dopo la creazione
+            mese_info = cls.objects.select_for_update().get(pk=mese_info.pk)
+        mese_info.da_elaborare = True
+        mese_info.save()
+        return mese_info
+
+    @classmethod
+    def aggiornaStato(cls, data, numero):
+        try:
+            giorno_info = cls.objects.select_for_update().get(data=data)
+        except cls.DoesNotExist:
+            # Se non esiste, lo creiamo (get_or_create senza lock)
+            giorno_info, created = cls.objects.get_or_create(data=data, contatore=0)
+            # Lo riprendiamo subito dopo applicando il lock di sicurezza
+            giorno_info = cls.objects.select_for_update().get(pk=giorno_info.pk)
+            # 2. Gestione del recupero del numero eliminato
+        if numero == giorno_info.contatore:
+            # Se eliminiamo proprio l'ultimo numero generato, basta scalare il contatore
+            giorno_info.contatore -= 1
+        else:
+            # Se eliminiamo un numero intermedio, lo inseriamo nell'ArrayField se non è già presente
+            if numero not in giorno_info.numeri_liberi:
+                giorno_info.numeri_liberi.append(numero)
+        giorno_info.save()
+
+class DistintaAccorpamento(models.Model):
+    nome = models.CharField(max_length=150)
+    data = models.DateField(verbose_name="Data Addebito/Accredito")
+    conto_addebito = models.ForeignKey(Conto, on_delete=models.PROTECT, verbose_name="Conto di Regolazione Finanziaria",
+        help_text="Il conto su cui passerà l'estratto conto complessivo")
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+
+    class Meta:
+        managed = True
+        db_table = 'money"."distinta_accorpamento' #ex riconciliazione
+        verbose_name = "Accorpamento Movimenti"
+        verbose_name_plural = "Accorpamenti Movimenti"
+
+    def __str__(self):
+        return f"{self.nome} del {self.data} ({self.conto_addebito.denominazione})"
+
+    @property
+    def totale_accorpato(self) -> Decimal:
+        """Calcola in tempo reale la somma dei micro-movimenti inclusi"""
+
+        return self.movimenti_inclusi.aggregate(
+            tot=Coalesce(Sum('importo'), Decimal('0.00')))['tot']
+
+class Movimento(models.Model):
+    TIPO_CHOICES = [('I', 'INCASSO'), ('P', 'PAGAMEMTO'), ('T', 'TRASFERIMENTO'), ]
+    contatore = models.CharField(max_length=14, blank=True, null=True)
+    data = models.DateField()
+    tipo = models.CharField(max_length=1, choices=TIPO_CHOICES)
+    conto = models.ForeignKey('Conto',models.PROTECT,related_name='movimenti_principali',verbose_name="Conto",db_index=True)
+    conto_destinazione = models.ForeignKey(Conto,on_delete=models.PROTECT,related_name='trasferimenti_ricevuti',null=True,blank=True,
+        verbose_name="Conto di Destinazione (Ricevente)",db_index=True)
+    soggetto = models.ForeignKey('Soggetto', models.PROTECT, blank=True, null=True)
+    mese = models.ForeignKey('Mese', models.PROTECT, blank=True, null=True)
+    segno = models.BigIntegerField(blank=True, null=True)
+    importo = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+    accorpamento = models.ForeignKey(DistintaAccorpamento,on_delete=models.SET_NULL,null=True,blank=True,related_name='movimenti_inclusi',
+        verbose_name="Accorpato in") #ex riconciliazione
+
+    note = models.TextField(blank=True, null=True)
+    old_conto_id = models.CharField(max_length=22, blank=True, null=True)
+    old_conto_destinazione_id = models.CharField(max_length=22, blank=True, null=True)
+    old_soggetto_id = models.CharField(max_length=22, blank=True, null=True)
+    old_mese_id = models.CharField(max_length=22, blank=True, null=True)
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+    old_riconciliazione_id = models.CharField(max_length=22,  blank=True, null=True)
+
+    def __str__(self):
+        return ""
+
+    class Meta:
+        managed = True
+        db_table = 'money"."movimento'
+        verbose_name = 'Movimenti'
+        verbose_name_plural = 'Movimento'
+
+
+    def calcola_saldoalmovimento(self) -> Decimal:
+        """
+        Mantiene la compatibilità con il tuo vecchio codice se chiami il metodo
+        su una singola istanza (es. conto.calcola_saldo()), ma usa il valore
+        ottimizzato se è già stato calcolato dal database.
+        """
+
+        # Fallback (il tuo codice originale) per sicurezza se chiami il metodo su un singolo oggetto isolato
+        incassi = Movimento.objects.filter(tipo='I',contatore__lte=self.contatore,conto_id=self.conto_id).aggregate(totale=Coalesce(Sum('importo'), Decimal('0.00')))['totale']
+        pagamenti = Movimento.objects.filter(tipo='P',contatore__lte=self.contatore,conto_id=self.conto_id).aggregate(totale=Coalesce(Sum('importo'), Decimal('0.00')))['totale']
+        tr_inviati = Movimento.objects.filter(tipo='T',contatore__lte=self.contatore,conto_id=self.conto_id).aggregate(totale=Coalesce(Sum('importo'), Decimal('0.00')))['totale']
+        tr_ricevuti = Movimento.objects.filter(tipo='T',contatore__lte=self.contatore,conto_destinazione_id=self.conto_id).aggregate(totale=Coalesce(Sum('importo'), Decimal('0.00')))['totale']
+        return (incassi + tr_ricevuti) - (pagamenti + tr_inviati)
+
+    @property
+    def saldoalmovimento(self) -> Decimal:
+        """Consente di accedere al saldo come se fosse un normale attributo: conto.saldo"""
+        return self.calcola_saldoalmovimento()
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.pk is None or self.contatore is None:
+                prossimo_numero = Giorno.getNumero(self.data)
+                self.contatore = '%04i%02i%02i' % (self.data.year, self.data.month, self.data.day) + str(prossimo_numero).zfill(6)
+                self.segno = 1 if self.tipo == 'I' else -1
+                if not self.mese:
+                    self.mese = Mese.getMese(self.data)
+            super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.contatore:
+                numero = self.contatore[-6:]
+                Giorno.rilasciaNumero(data=self.data,numero=numero)
+            super().delete(*args, **kwargs)
+
+
+
+class MovimentoInlineProxy(Movimento):
+
+    """Proxy model utilizzato esclusivamente per l'estratto conto unificato nell'inline"""
+    class Meta:
+        proxy = True
+
+class EstrattoContoProxy(Movimento):
+    _safedelete_policy = HARD_DELETE
+    class Meta:
+        proxy = True
+        verbose_name = "Movimento"
+        verbose_name_plural = "Movimenti"
+
+
+
+
+class CategoriaMovimento(models.Model):
+    movimento = models.ForeignKey('Movimento', models.CASCADE)
+    categoria = models.ForeignKey(Categoria, models.PROTECT)
+    importo = models.DecimalField()
+    note = models.TextField(blank=True, null=True)
+
+    class Meta:
+        managed = True
+        db_table = 'money"."categoria_movimento'
+
+    def __str__(self):
+        # Forza il ritorno a stringa vuota: questo eliminerà per sempre il testo "I - 10" dalla tabella!
+        return ""
+
+class Trasferimento(Movimento):
+    class Meta:
+        proxy = True
+        verbose_name = "Trasferimento"
+        verbose_name_plural = "Trasferimenti"
+
+class TipoConto(BaseModel):
+    codice = models.CharField(max_length=15,unique=True)
+    descrizione = models.CharField(max_length=40,unique=True)
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+    disponibilta = models.BooleanField()
+    is_tabellina = True
+
+    def __str__(self):
+        return f"{self.descrizione}"
+
+    class Meta:
+        managed = True
+        db_table = 'money"."tipo_conto'
+        verbose_name = 'Tipo Conto'
+        verbose_name_plural = 'Tipi Conto'
+
+class TabellinaMoney(models.Model):
+    nome_tabella = models.CharField(max_length=255)
+    slug_modello = models.CharField(max_length=255)
+    class Meta:
+        managed = False  # Dice a Django di NON creare questa tabella nel DB reale
+        verbose_name = "Tabella di Servizio Money"
+        verbose_name_plural = "Tabelle di Servizio Money"
+
+
+class Giorno(models.Model):
+    data = models.DateField(blank=True, null=True)
+    numeri_liberi = ArrayField(models.BigIntegerField(blank=True,null=True),default=list,blank=True)
+    contatore = models.BigIntegerField(blank=True, null=True)
+
+    class Meta:
+        managed = True
+        db_table = 'money"."giorno'
+        verbose_name = 'Giorno movimento'
+        verbose_name_plural = 'Giorni movimento'
+
+    @classmethod
+    def getNumero(cls, data):
+        # Utilizziamo transaction.atomic per garantire che il select_for_update funzioni
+        try:
+            # Usiamo cls.objects e non self.objects
+            giorno_info = cls.objects.select_for_update().get(data=data)
+        except cls.DoesNotExist:
+            # Se non esiste, lo creiamo
+            giorno_info, created = cls.objects.get_or_create(data=data, defaults={'contatore': 0})
+            # Applichiamo il lock subito dopo la creazione
+            giorno_info = cls.objects.select_for_update().get(pk=giorno_info.pk)
+        if giorno_info.numeri_liberi:
+            # Ordiniamo la lista (convertendo in interi se sono stringhe numeriche, per evitare che '10' venga prima di '2')
+            giorno_info.numeri_liberi.sort(key=int)
+            print ('giorno_info.numeri_liberi',giorno_info.numeri_liberi.sort(key=int))
+            prossimo_numero = giorno_info.numeri_liberi.pop(0)  # Rimuove e restituisce il primo elemento
+            print ('prossimo_numero', prossimo_numero)
+        else:
+            # Se non ci sono buchi, incrementiamo il contatore principale
+            giorno_info.contatore += 1
+            prossimo_numero = giorno_info.contatore
+        giorno_info.save()
+        return prossimo_numero
+
+    @classmethod
+    def rilasciaNumero(cls, data, numero):
+        try:
+            giorno_info = cls.objects.select_for_update().get(data=data)
+        except cls.DoesNotExist:
+            # Se non esiste, lo creiamo (get_or_create senza lock)
+            giorno_info, created = cls.objects.get_or_create(data=data, contatore=0)
+            # Lo riprendiamo subito dopo applicando il lock di sicurezza
+            giorno_info = cls.objects.select_for_update().get(pk=giorno_info.pk)
+        print ('giorno_info', giorno_info)
+        print ('numero', numero)
+        print ('giorno_info',giorno_info.contatore)
+            # 2. Gestione del recupero del numero eliminato
+        if numero == giorno_info.contatore:
+            # Se eliminiamo proprio l'ultimo numero generato, basta scalare il contatore
+            giorno_info.contatore -= 1
+        else:
+            # Se eliminiamo un numero intermedio, lo inseriamo nell'ArrayField se non è già presente
+            if numero not in giorno_info.numeri_liberi:
+                giorno_info.numeri_liberi.append(numero)
+        giorno_info.save()
+
+
+
+
+
+

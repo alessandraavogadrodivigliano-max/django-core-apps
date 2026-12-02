@@ -1,0 +1,8 @@
+recursive-include geodati/templates *
+recursive-include geodati/static *
+recursive-include money/templates *
+recursive-include money/static *
+recursive-include rubrica/templates *
+recursive-include rubrica/static *
+recursive-include sistema/templates *
+recursive-include sistema/static *
