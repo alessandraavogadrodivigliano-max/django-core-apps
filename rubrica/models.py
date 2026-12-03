@@ -1,7 +1,6 @@
 from django.db import models
-from django.core.validators import MinLengthValidator, MaxValueValidator, MinValueValidator
-from core.models import BaseModel
-from safedelete.models import SafeDeleteModel
+from django.core.validators import MinLengthValidator
+from core import BaseModel
 from geodati.models import Comune,Nazione
 from .services.codice_fiscale import CodiceFiscaleService
 from django.core.exceptions import ValidationError  # NOQA

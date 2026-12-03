@@ -1,6 +1,6 @@
 from django.db import models
-from core.models import BaseModel
-from safedelete.models import SafeDeleteModel
+from core import BaseModel
+
 
 # Create your models here.
 class Nazione(BaseModel):

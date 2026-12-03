@@ -1,15 +1,12 @@
-from unfold.admin import ModelAdmin
 from django.contrib import admin
 from django.urls import path
 from django.http import HttpResponse
 from django.utils.safestring import mark_safe
 from .models import Persona,Societa
-from core.admin import BaseTabellaAdmin,BaseArchivioAdmin
-from import_export import resources, fields
-from import_export.widgets import ForeignKeyWidget
+from core import BaseArchivioAdmin
 from django import forms
 from .services.codice_fiscale import CodiceFiscaleService
-from unfold.widgets import UnfoldAdminSelectWidget, UnfoldAdminSelect2Widget
+from unfold.widgets import UnfoldAdminSelectWidget
 from django.contrib.postgres.fields import ArrayField
 from unfold.contrib.forms.widgets import ArrayWidget
 

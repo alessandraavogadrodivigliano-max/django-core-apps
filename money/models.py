@@ -4,15 +4,14 @@ import base64
 from django.db import models,transaction
 from django_currentuser.db.models import CurrentUserField
 from django.core.validators import MinLengthValidator
-from core.models import BaseModel
+from core import BaseModel
 from decimal import Decimal
 from django.db.models.functions import Coalesce
-from django.core.exceptions import ValidationError
 from datetime import date, timedelta
 from django.db.models import Sum, Q, Window, F, Case, When, Value, DecimalField
 from django.contrib.postgres.fields import ArrayField
 from django.db.models.expressions import RawSQL
-from safedelete.models import HARD_DELETE
+
 
 class Categoria(models.Model):
     nome = models.CharField(max_length=100)
@@ -288,8 +287,8 @@ class Movimento(models.Model):
     data = models.DateField()
     tipo = models.CharField(max_length=1, choices=TIPO_CHOICES)
     conto = models.ForeignKey('Conto',models.PROTECT,related_name='movimenti_principali',verbose_name="Conto",db_index=True)
-    conto_destinazione = models.ForeignKey(Conto,on_delete=models.PROTECT,related_name='trasferimenti_ricevuti',null=True,blank=True,
-        verbose_name="Conto di Destinazione (Ricevente)",db_index=True)
+    #conto_destinazione = models.ForeignKey(Conto,on_delete=models.PROTECT,related_name='trasferimenti_ricevuti',null=True,blank=True,
+        #verbose_name="Conto di Destinazione (Ricevente)",db_index=True)
     soggetto = models.ForeignKey('Soggetto', models.PROTECT, blank=True, null=True)
     mese = models.ForeignKey('Mese', models.PROTECT, blank=True, null=True)
     segno = models.BigIntegerField(blank=True, null=True)
@@ -353,18 +352,18 @@ class Movimento(models.Model):
 
 
 
-class MovimentoInlineProxy(Movimento):
+#lass MovimentoInlineProxy(Movimento):
 
-    """Proxy model utilizzato esclusivamente per l'estratto conto unificato nell'inline"""
-    class Meta:
-        proxy = True
+#   """Proxy model utilizzato esclusivamente per l'estratto conto unificato nell'inline"""
+#   class Meta:
+#       proxy = True
 
-class EstrattoContoProxy(Movimento):
-    _safedelete_policy = HARD_DELETE
-    class Meta:
-        proxy = True
-        verbose_name = "Movimento"
-        verbose_name_plural = "Movimenti"
+#lass EstrattoContoProxy(Movimento):
+#   _safedelete_policy = HARD_DELETE
+#   class Meta:
+#       proxy = True
+#       verbose_name = "Movimento"
+#       verbose_name_plural = "Movimenti"
 
 
 
