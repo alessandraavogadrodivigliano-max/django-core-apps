@@ -9,6 +9,7 @@ from admin_extra_buttons.api import ExtraButtonsMixin, button
 from unfold.admin import ModelAdmin
 import csv
 from mptt.admin import MPTTModelAdmin
+from djangoql.admin import DjangoQLSearchMixin
 
 class SelettoreColonneFilter(admin.SimpleListFilter):
     """Filtro generico per scambiare la vista tra Base e Avanzata"""

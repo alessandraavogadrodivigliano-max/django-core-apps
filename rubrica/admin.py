@@ -3,7 +3,7 @@ from django.urls import path
 from django.http import HttpResponse
 from django.utils.safestring import mark_safe
 from .models import Persona,Societa
-from core import BaseArchivioAdmin
+from core.admin import BaseArchivioAdmin
 from django import forms
 from .services.codice_fiscale import CodiceFiscaleService
 from unfold.widgets import UnfoldAdminSelectWidget
@@ -113,7 +113,7 @@ class PersonaAdmin(BaseArchivioAdmin):
 @admin.register(Societa)
 class SocietaAdmin(BaseArchivioAdmin):
     list_display = ('ragione_sociale','email', 'cellulare')
-    list_display_links = ('denominazione',)  # Campi cliccabili per entrare nella modifica
+    list_display_links = ('ragione_sociale',)  # Campi cliccabili per entrare nella modifica
     search_fields = ('ragione_sociale',)  # Barra di ricerca (cerca nel titolo o nel nome dell'autore correlato)
     list_per_page = 16  # Paginazione automatica a 25 elementi per pagina
     fieldsets = (

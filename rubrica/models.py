@@ -1,6 +1,6 @@
 from django.db import models
 from django.core.validators import MinLengthValidator
-from core import BaseModel
+from core.models import BaseModel
 from geodati.models import Comune,Nazione
 from .services.codice_fiscale import CodiceFiscaleService
 from django.core.exceptions import ValidationError  # NOQA
@@ -11,8 +11,8 @@ class Anagrafica(BaseModel):
     ragione_sociale = models.CharField(max_length=200,blank=True,null=True)
     codice_fiscale = models.CharField(max_length=16, unique=True,blank=True,null=True)
     partita_iva = models.CharField(max_length=13, unique=True,blank=True,null=True)
-    cognome = models.CharField(max_length=100)
-    nome = models.CharField(max_length=100)
+    cognome = models.CharField(max_length=100,null=True)
+    nome = models.CharField(max_length=100,null=True)
     denominazione = models.CharField(max_length=200,null=True)
     denominazione_cortesia = models.CharField(max_length=200)
     sesso = models.CharField(max_length=1,choices=[("M", "Maschio"),("F", "Femmina"),],blank=True,
@@ -60,7 +60,7 @@ class Anagrafica(BaseModel):
         return self.denominazione
 
     class Meta:
-        db_table = 'rubrica"."anagrafica'
+        db_table = '"rubrica"."anagrafica"'
         ordering = ['denominazione']
         verbose_name = 'Anagrafica'
         verbose_name_plural = 'Anagrafiche'

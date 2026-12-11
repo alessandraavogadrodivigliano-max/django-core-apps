@@ -5,10 +5,11 @@ from .models import Regione
 from .models import Provincia
 from .models import Comune
 from safedelete.admin import SafeDeleteAdmin, SafeDeleteAdminFilter, highlight_deleted
+from djangoql.admin import DjangoQLSearchMixin
 
 @admin.register(Nazione)
-class NazioneAdmin(ModelAdmin,SafeDeleteAdmin):
-    list_display = (highlight_deleted,'code', 'name', 'nmbr', 'code3',)  # Colonne da mostrare nella tabella di riepilogo
+class NazioneAdmin(DjangoQLSearchMixin,ModelAdmin,SafeDeleteAdmin):
+    list_display = ('code', 'name', 'nmbr', 'code3',highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
     list_display_links = ('code','name') # Campi cliccabili per entrare nella modifica
     list_filter = (SafeDeleteAdminFilter,'code','name',)
     search_fields = ('code', 'name','nmbr','code3') # Barra di ricerca (cerca nel titolo o nel nome dell'autore correlato)
@@ -17,8 +18,8 @@ class NazioneAdmin(ModelAdmin,SafeDeleteAdmin):
 
 
 @admin.register(Regione)
-class RegioneAdmin(ModelAdmin,SafeDeleteAdmin):
-    list_display = (highlight_deleted,'sigla', 'nome',)
+class RegioneAdmin(DjangoQLSearchMixin,ModelAdmin,SafeDeleteAdmin):
+    list_display = ('sigla', 'nome',highlight_deleted)
     list_display_links = ('sigla', 'nome')
     search_fields = ('sigla', 'nome',)
     list_filter = (SafeDeleteAdminFilter,'sigla','nome',)
@@ -27,7 +28,7 @@ class RegioneAdmin(ModelAdmin,SafeDeleteAdmin):
 
 
 @admin.register(Provincia)
-class ProvinciaAdmin(ModelAdmin,SafeDeleteAdmin):
+class ProvinciaAdmin(DjangoQLSearchMixin,ModelAdmin,SafeDeleteAdmin):
     list_display = ('sigla', 'nome','regione',highlight_deleted,)
     list_display_links = ('sigla', 'nome')
     search_fields = ('sigla', 'nome','regione__nome')
@@ -36,7 +37,7 @@ class ProvinciaAdmin(ModelAdmin,SafeDeleteAdmin):
     fields = ['sigla', 'nome', 'regione','codice_istat',]
 
 @admin.register(Comune)
-class ComuneAdmin(ModelAdmin,SafeDeleteAdmin):
+class ComuneAdmin(DjangoQLSearchMixin,ModelAdmin,SafeDeleteAdmin):
     list_display = ('denominazione', 'provincia','zona','codice_istat',highlight_deleted,)
     list_display_links = (['denominazione'])
     search_fields = ('denominazione','provincia__nome','zona','codice_istat',)

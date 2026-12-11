@@ -10,4 +10,4 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["documenti*", "geodati*", "libreria*", "money*", "rubrica*", "sistema*"]
+include = ["core*","documenti*", "geodati*", "libreria*", "money*", "rubrica*", "sistema*"]

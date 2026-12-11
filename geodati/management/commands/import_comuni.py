@@ -8,22 +8,20 @@ class Command(BaseCommand):
     help = "Importa Comuni"
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/comuni.csv')
+        doc = Path('/Users/ale/Desktop/ISTAT-Elencoaggiornato-comuni-italiani.csv')
         mappa_provincie = {obj.sigla: obj for obj in Provincia.objects.all()}
         with open(doc, 'r', encoding='utf-8') as f:
-            reader = csv.reader(f,delimiter=';')
+            reader = csv.DictReader(f, quotechar='"', skipinitialspace=True, delimiter=';')
             records = []
-            for n,rowList in enumerate(reader):
-                if n == 0 or rowList[5] == '':
-                    continue
+            for n,row in enumerate(reader):
                 record={}
-
-                record['codice'] = rowList[4]
-                record['denominazione'] = rowList[5]
-                print (record)
-                record['provincia'] = mappa_provincie[rowList[14]]
-                record['codice_istat'] = rowList[15]
-                record['zona'] = rowList[9]
+                if not row['Sigla automobilistica']:
+                    continue
+                record['codice'] = row['Codice Comune formato alfanumerico']
+                record['denominazione'] = row['Denominazione in italiano']
+                record['provincia'] = mappa_provincie[row['Sigla automobilistica']]
+                record['codice_istat'] = row['Codice Catastale del comune']
+                record['zona'] = row['Ripartizione geografica']
                 records.append(record)
             istanzes = [Comune(**dati) for dati in records]
             for istance in istanzes:

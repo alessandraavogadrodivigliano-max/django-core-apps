@@ -1,14 +1,14 @@
 from django.contrib import admin,messages
 from unfold.admin import ModelAdmin,TabularInline
 from .models import (Categoria, Soggetto, TipoConto, TabellinaMoney, Mese, Conto, Movimento,
-                     MovimentoInlineProxy, Trasferimento, DistintaAccorpamento, CategoriaMovimento, EstrattoContoProxy)
+                      Trasferimento, DistintaAccorpamento, CategoriaMovimento)
 from .forms import MovimentoForm,TrasferimentoForm,CategoriaMovimentoInlineForm,CategoriaMovimentoInLineFormSet
 from safedelete.admin import SafeDeleteAdminFilter, highlight_deleted
 from django.urls import reverse
 from django.utils.html import format_html
 from unfold.decorators import action
 from django.apps import apps
-from core import BaseTabellaAdmin,BaseArchivioAdmin
+from core.admin import BaseTabellaAdmin,BaseArchivioAdmin
 from django.utils.safestring import mark_safe
 from datetime import datetime
 from django.http import HttpResponse,HttpResponseRedirect
@@ -277,7 +277,7 @@ class MovimentoFlessibileFormSet(BaseInlineFormSet):
         return self.new_objects
 
 class MovimentoUnificatoInline(TabularInline):
-    model = MovimentoInlineProxy
+    model = Movimento
     formset = MovimentoFlessibileFormSet
     template = "admin/money/inline_custom.html"
     fields = ('data', 'tipo_visibile', 'dettaglio_destinazione', 'importo_allineato', 'soggetto','note', 'saldo_progressivo','link_modifica')
@@ -615,14 +615,14 @@ class MovimentoAdmin(BaseArchivioAdmin):
 @admin.register(Trasferimento)
 class TrasferimentoAdmin(BaseArchivioAdmin):
     #list_display = ('data', 'conto', 'conto_destinazione', 'importo')
-    list_filter = ('conto', 'conto_destinazione', 'data')
+    list_filter = ('conto_da', 'conto_a', 'data')
     search_fields = ('note',)
     show_back_button = False
     change_form_show_cancel_button = True
     form = TrasferimentoForm
     # Mostriamo i campi perfetti per un giroconto. Il campo "tipo" non serve
     # perché lo forzeremo noi a TRASFERIMENTO nel backend.˙
-    fields = ('conto','tipo','data', 'conto_destinazione', 'importo', 'soggetto','note')
+    fields = ('conto_da','tipo','data', 'conto_a', 'importo', 'note')
     formfield_overrides = {
         # Modifica il widget per TUTTI i TextField di questo modello
         models.TextField: {
@@ -725,227 +725,227 @@ class TrasferimentoAdmin(BaseArchivioAdmin):
         return super().response_change(request, obj)
 
 
-@admin.register(EstrattoContoProxy)
-class EstrattoContoAdmin(DjangoQLSearchMixin,BaseArchivioAdmin):
-    # Chiamato dal tasto Tutti i movmenti della lisat conti per le ricerche avanzate
-    list_display = ('data', 'contatore','tipo', 'importo_allineato', 'soggetto','dettaglio_destinazione', 'note','visualizza_saldo_progressivo', 'link_modifica',)
-    search_fields = ('note', 'importo')
-    list_filter = (('data', RangeDateFilter),'tipo',)
-    template = "admin/money/inline_custom.html"
-    readonly_fields = ('data', 'contatore', 'tipo', 'importo_allineato','soggetto', 'dettaglio_destinazione', 'note','visualizza_saldo_progressivo', 'link_modifica',)
-    extra = 0
-    max_num = 0
-    per_page = 10
-    verbose_name = "Movimento"
-    verbose_name_plural = "Lista Movimenti del Conto"
-    ordering = ("-data",)
-    _parent_obj = None
-    # Schermata pulita per la ricerca: non mostriamo i pulsanti di creazione/modifica/eliminazione
-    # per evitare di fare pasticci mentre l'utente analizza i dati
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    def _inizializza_conto_focus(self, request):
-        """Metodo di utilità interno per blindare l'ID del conto sull'istanza (self)"""
-        if 'conto_focus' in request.GET:
-            request.session['active_conto_focus'] = request.GET.get('conto_focus')
-
-        # Salviamo l'ID direttamente sull'oggetto Admin corrente
-        self.conto_focus_id = request.session.get('active_conto_focus')
-        return self.conto_focus_id
-
-    @admin.display(description="Saldo Prog.")
-    def visualizza_saldo_progressivo(self, obj):
-        """
-        Pescasi il saldo precalcolato dal dizionario. Visto che la chiave è obj.pk,
-        se l'utente inverte le date o ordina per Note, l'interfaccia prenderà
-        comunque il saldo storicamente corretto per quella specifica riga.
-        """
-        # Recuperiamo il valore dal dizionario di cache
-        cache_saldo = getattr(self, '_saldo_cache', {})
-        saldo = cache_saldo.get(obj.pk, 0.0)
-        colore = "green" if saldo >= 0 else "red"
-        stringa_saldo = f"{saldo:,.2f} €"
-        return format_html(
-            '<div class="text-right w-full flex justify-end pr-4">'
-            '   <span style="color: {}; font-weight: 500;">{}</span>'
-            '</div>',
-            colore,
-            stringa_saldo)
-
-    def link_modifica(self, obj):
-        if not obj.pk:
-            return ""
-        # 1. CONTROLLO MESE CHIUSO
-        if obj.mese_id and obj.mese.chiuso:
-            return mark_safe(
-                '<span class="text-gray-400 cursor-not-allowed" title="Mese chiuso: modifica disabilitata">'
-                'Modifica ↗''</span>')
-        # Troviamo l'ID del conto corrente direttamente dal record del movimento.
-        # Se il movimento ha un conto_id valorizzato, usiamo quello.
-        # Se è un trasferimento ricevuto, usiamo il conto_destinazione_id.
-        conto_id = obj.conto_id if obj.conto_id else obj.conto_destinazione_id
-        # Selezioniamo l'URL dell'admin corretto (Movimento o Trasferimento Proxy)
-        if obj.tipo == 'T':
-            url = reverse('admin:money_trasferimento_change', args=[obj.pk])
-        else:
-            url = reverse('admin:money_movimento_change', args=[obj.pk])
-        parametri_ritorno = urlencode({'conto_focus': self.conto_focus_id})
-        # Appendiamo in modo sicuro il parametro per il ritorno
-        query_params = {
-            'conto': self.conto_focus_id,
-            # _changelist_filters dice a Django: "Quando chiudi o salvi, ricordati che venivo da qui"
-            '_changelist_filters': parametri_ritorno
-        }
-
-        # Uniamo l'URL ai parametri in modo sicuro
-        url += f"?{urlencode(query_params)}"
-        return mark_safe(
-            f'<a href="{url}" class="text-primary-600 font-semibold underline">'
-            f'Modifica ↗'f'</a>')
-    link_modifica.short_description = "Azione"
-
-    def importo_allineato(self, obj):
-        """Prende il saldo matematico e lo formatta come valuta, allineato a destra e colorato"""
-        parent_obj_id =  getattr(self, 'conto_focus_id', None)
-        if not parent_obj_id:
-            return f"{obj.importo} €"
-        importo = obj.importo
-        if not importo:
-            importo = Decimal('0.00')
-        else:
-            if parent_obj_id and obj.tipo=='T'and obj.conto_destinazione_id==parent_obj_id:
-                importo = importo
-            else:
-                importo = importo * obj.segno
-        colore = "green" if importo >= 0 else "red"
-        importo_allineato = f"{importo:,.2f} €"
-        # Restituisce l'HTML sicuro: allineamento a destra e colore dinamico
-        css_override = (
-            '<style>'
-            '  .field-importo_allineato, .field-importo_allineato * {'
-            '      text-align: right !important;'
-            '      justify-content: flex-end !important;'
-            '  }'
-            '</style>')
-        return format_html(
-            '{}<span style="color: {}; font-weight: 500;">{}</span>',
-            mark_safe(css_override), colore, importo_allineato)
-    importo_allineato.short_description = "Importo"
-
-    def dettaglio_destinazione(self, obj):
-        if obj.tipo != 'T':
-            return ''
-        if self.conto_focus_id ==obj.conto_destinazione_id:
-            dati_reali = Movimento.objects.filter(pk=obj.pk).values('conto_id', 'conto_destinazione_id').first()
-            conto_provenienza = Conto.objects.filter(pk= dati_reali['conto_id']).first()
-            return conto_provenienza.denominazione
-        else:
-            return f"{obj.conto_destinazione.denominazione}" if obj.conto_destinazione else "-"
-    dettaglio_destinazione.short_description = "Dettagli Giroconto"
-
-    def get_queryset(self, request):
-        """Query principale standard per Unfold (leggerissima)"""
-        qs = super().get_queryset(request)
-        self.conto_focus_id = self._inizializza_conto_focus(request)
-        if not self.conto_focus_id:
-            return qs.none()
-
-        return qs.filter(Q(conto_id=self.conto_focus_id) | Q(conto_destinazione_id=self.conto_focus_id)).order_by('-contatore')
-
-    @admin.display(description="Controparte (Da / A)")
-    def visualizza_controparte(self, obj):
-        """ Ripropone la stessa logica intelligente per mostrare chi invia e chi riceve """
-        conto_focus_id = self.request.GET.get('conto_focus')
-
-        # Interroghiamo il DB reale per evitare le alterazioni dell'admin
-        dati = EstrattoContoProxy.objects.filter(pk=obj.pk).values('conto_id', 'conto_destinazione_id').first()
-        if dati:
-            r_conto = dati['conto_id']
-            r_trans = dati['conto_destinazione_id']
-
-            if str(r_trans) == str(conto_focus_id) and str(r_conto) != str(conto_focus_id):
-                return format_html("⬅️ Ricevuto da: <strong>{}</strong>", obj.conto)
-            elif str(r_conto) == str(conto_focus_id) and r_trans:
-                return format_html("➡️ Inviato a: <strong>{}</strong>", obj.conto_transfer)
-        return "-"
-
-    def changelist_view(self, request, extra_context=None):
-        extra_context = extra_context or {}
-        conto_focus_id = self._inizializza_conto_focus(request)
-
-        # 1. Gestione del titolo/messaggio originale (funzionante)
-        if conto_focus_id:
-            conto = Conto.objects.filter(pk=conto_focus_id).first()
-            if conto:
-                url_ritorno_conto = reverse('admin:money_conto_change', args=[conto.pk])
-                messaggio = format_html(
-                    '<div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">'
-                    '   <div>Movimenti: <strong>{}</strong></div>'
-                    '   <a href="{}" style="background: white; color: #374151; padding: 4px 10px; '
-                    '      border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; font-weight: 500; '
-                    '      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">'
-                    '       ⬅️ Torna al Conto'
-                    '   </a>'
-                    '</div>',
-                    conto.denominazione,
-                    url_ritorno_conto
-                )
-                storage = messages.get_messages(request)
-                gia_presente = any(str(m.message) == str(messaggio) for m in storage)
-                storage.used = False
-                if not gia_presente:
-                    self.message_user(request, messaggio, level=messages.INFO, extra_tags='persistent')
-
-        # 2. CALCOLO COMPLETO DEL SALDO IN MEMORIA (DIZIONARIO CACHE PER ID)
-        # Questo dizionario conterrà una mappa statica: { id_movimento: saldo_progressivo }
-        self._saldo_cache = {}
-
-        if conto_focus_id:
-            c_focus = str(conto_focus_id)
-
-            # Estraiamo TUTTI i movimenti del conto in ordine cronologico ferreo (dal più vecchio al più recente)
-            # Questo garantisce che la matematica del contatore (20190509.000001) e della data sia impeccabile
-            tutti_i_movimenti = self.model.objects.filter(
-                Q(conto_id=conto_focus_id) | Q(conto_destinazione_id=conto_focus_id)
-            ).order_by('contatore')
-
-            saldo_accumulato = 0.0
-
-            # Eseguiamo il calcolo progressivo una volta sola per tutta la storia del conto
-            for mov in tutti_i_movimenti:
-                try:
-                    imp = float(mov.importo) if mov.importo else 0.0
-                except (ValueError, TypeError):
-                    imp = 0.0
-
-                # Applichiamo la tua regola esatta per determinare l'impatto sul saldo
-                if mov.tipo == 'T' and str(mov.conto_destinazione_id) == c_focus:
-                    saldo_accumulato += imp
-                else:
-                    segno_nativo = int(mov.segno) if hasattr(mov, 'segno') and mov.segno is not None else 1
-                    saldo_accumulato += (imp * segno_nativo)
-
-                # Salviamo il saldo calcolato indicizzandolo con la Primary Key del movimento
-                self._saldo_cache[mov.pk] = saldo_accumulato
-
-        self.request = request
-        return super().changelist_view(request, extra_context=extra_context)
+# @admin.register(EstrattoContoProxy)
+# class EstrattoContoAdmin(DjangoQLSearchMixin,BaseArchivioAdmin):
+#     # Chiamato dal tasto Tutti i movmenti della lisat conti per le ricerche avanzate
+#     list_display = ('data', 'contatore','tipo', 'importo_allineato', 'soggetto','dettaglio_destinazione', 'note','visualizza_saldo_progressivo', 'link_modifica',)
+#     search_fields = ('note', 'importo')
+#     list_filter = (('data', RangeDateFilter),'tipo',)
+#     template = "admin/money/inline_custom.html"
+#     readonly_fields = ('data', 'contatore', 'tipo', 'importo_allineato','soggetto', 'dettaglio_destinazione', 'note','visualizza_saldo_progressivo', 'link_modifica',)
+#     extra = 0
+#     max_num = 0
+#     per_page = 10
+#     verbose_name = "Movimento"
+#     verbose_name_plural = "Lista Movimenti del Conto"
+#     ordering = ("-data",)
+#     _parent_obj = None
+#     # Schermata pulita per la ricerca: non mostriamo i pulsanti di creazione/modifica/eliminazione
+#     # per evitare di fare pasticci mentre l'utente analizza i dati
+#     def has_add_permission(self, request):
+#         return False
+#
+#     def has_change_permission(self, request, obj=None):
+#         return False
+#
+#     def has_delete_permission(self, request, obj=None):
+#         return False
+#
+#     def _inizializza_conto_focus(self, request):
+#         """Metodo di utilità interno per blindare l'ID del conto sull'istanza (self)"""
+#         if 'conto_focus' in request.GET:
+#             request.session['active_conto_focus'] = request.GET.get('conto_focus')
+#
+#         # Salviamo l'ID direttamente sull'oggetto Admin corrente
+#         self.conto_focus_id = request.session.get('active_conto_focus')
+#         return self.conto_focus_id
+#
+#     @admin.display(description="Saldo Prog.")
+#     def visualizza_saldo_progressivo(self, obj):
+#         """
+#         Pescasi il saldo precalcolato dal dizionario. Visto che la chiave è obj.pk,
+#         se l'utente inverte le date o ordina per Note, l'interfaccia prenderà
+#         comunque il saldo storicamente corretto per quella specifica riga.
+#         """
+#         # Recuperiamo il valore dal dizionario di cache
+#         cache_saldo = getattr(self, '_saldo_cache', {})
+#         saldo = cache_saldo.get(obj.pk, 0.0)
+#         colore = "green" if saldo >= 0 else "red"
+#         stringa_saldo = f"{saldo:,.2f} €"
+#         return format_html(
+#             '<div class="text-right w-full flex justify-end pr-4">'
+#             '   <span style="color: {}; font-weight: 500;">{}</span>'
+#             '</div>',
+#             colore,
+#             stringa_saldo)
+#
+#     def link_modifica(self, obj):
+#         if not obj.pk:
+#             return ""
+#         # 1. CONTROLLO MESE CHIUSO
+#         if obj.mese_id and obj.mese.chiuso:
+#             return mark_safe(
+#                 '<span class="text-gray-400 cursor-not-allowed" title="Mese chiuso: modifica disabilitata">'
+#                 'Modifica ↗''</span>')
+#         # Troviamo l'ID del conto corrente direttamente dal record del movimento.
+#         # Se il movimento ha un conto_id valorizzato, usiamo quello.
+#         # Se è un trasferimento ricevuto, usiamo il conto_destinazione_id.
+#         conto_id = obj.conto_id if obj.conto_id else obj.conto_destinazione_id
+#         # Selezioniamo l'URL dell'admin corretto (Movimento o Trasferimento Proxy)
+#         if obj.tipo == 'T':
+#             url = reverse('admin:money_trasferimento_change', args=[obj.pk])
+#         else:
+#             url = reverse('admin:money_movimento_change', args=[obj.pk])
+#         parametri_ritorno = urlencode({'conto_focus': self.conto_focus_id})
+#         # Appendiamo in modo sicuro il parametro per il ritorno
+#         query_params = {
+#             'conto': self.conto_focus_id,
+#             # _changelist_filters dice a Django: "Quando chiudi o salvi, ricordati che venivo da qui"
+#             '_changelist_filters': parametri_ritorno
+#         }
+#
+#         # Uniamo l'URL ai parametri in modo sicuro
+#         url += f"?{urlencode(query_params)}"
+#         return mark_safe(
+#             f'<a href="{url}" class="text-primary-600 font-semibold underline">'
+#             f'Modifica ↗'f'</a>')
+#     link_modifica.short_description = "Azione"
+#
+#     def importo_allineato(self, obj):
+#         """Prende il saldo matematico e lo formatta come valuta, allineato a destra e colorato"""
+#         parent_obj_id =  getattr(self, 'conto_focus_id', None)
+#         if not parent_obj_id:
+#             return f"{obj.importo} €"
+#         importo = obj.importo
+#         if not importo:
+#             importo = Decimal('0.00')
+#         else:
+#             if parent_obj_id and obj.tipo=='T'and obj.conto_destinazione_id==parent_obj_id:
+#                 importo = importo
+#             else:
+#                 importo = importo * obj.segno
+#         colore = "green" if importo >= 0 else "red"
+#         importo_allineato = f"{importo:,.2f} €"
+#         # Restituisce l'HTML sicuro: allineamento a destra e colore dinamico
+#         css_override = (
+#             '<style>'
+#             '  .field-importo_allineato, .field-importo_allineato * {'
+#             '      text-align: right !important;'
+#             '      justify-content: flex-end !important;'
+#             '  }'
+#             '</style>')
+#         return format_html(
+#             '{}<span style="color: {}; font-weight: 500;">{}</span>',
+#             mark_safe(css_override), colore, importo_allineato)
+#     importo_allineato.short_description = "Importo"
+#
+#     def dettaglio_destinazione(self, obj):
+#         if obj.tipo != 'T':
+#             return ''
+#         if self.conto_focus_id ==obj.conto_destinazione_id:
+#             dati_reali = Movimento.objects.filter(pk=obj.pk).values('conto_id', 'conto_destinazione_id').first()
+#             conto_provenienza = Conto.objects.filter(pk= dati_reali['conto_id']).first()
+#             return conto_provenienza.denominazione
+#         else:
+#             return f"{obj.conto_destinazione.denominazione}" if obj.conto_destinazione else "-"
+#     dettaglio_destinazione.short_description = "Dettagli Giroconto"
+#
+#     def get_queryset(self, request):
+#         """Query principale standard per Unfold (leggerissima)"""
+#         qs = super().get_queryset(request)
+#         self.conto_focus_id = self._inizializza_conto_focus(request)
+#         if not self.conto_focus_id:
+#             return qs.none()
+#
+#         return qs.filter(Q(conto_id=self.conto_focus_id) | Q(conto_destinazione_id=self.conto_focus_id)).order_by('-contatore')
+#
+#     @admin.display(description="Controparte (Da / A)")
+#     def visualizza_controparte(self, obj):
+#         """ Ripropone la stessa logica intelligente per mostrare chi invia e chi riceve """
+#         conto_focus_id = self.request.GET.get('conto_focus')
+#
+#         # Interroghiamo il DB reale per evitare le alterazioni dell'admin
+#         dati = EstrattoContoProxy.objects.filter(pk=obj.pk).values('conto_id', 'conto_destinazione_id').first()
+#         if dati:
+#             r_conto = dati['conto_id']
+#             r_trans = dati['conto_destinazione_id']
+#
+#             if str(r_trans) == str(conto_focus_id) and str(r_conto) != str(conto_focus_id):
+#                 return format_html("⬅️ Ricevuto da: <strong>{}</strong>", obj.conto)
+#             elif str(r_conto) == str(conto_focus_id) and r_trans:
+#                 return format_html("➡️ Inviato a: <strong>{}</strong>", obj.conto_transfer)
+#         return "-"
+#
+#     def changelist_view(self, request, extra_context=None):
+#         extra_context = extra_context or {}
+#         conto_focus_id = self._inizializza_conto_focus(request)
+#
+#         # 1. Gestione del titolo/messaggio originale (funzionante)
+#         if conto_focus_id:
+#             conto = Conto.objects.filter(pk=conto_focus_id).first()
+#             if conto:
+#                 url_ritorno_conto = reverse('admin:money_conto_change', args=[conto.pk])
+#                 messaggio = format_html(
+#                     '<div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">'
+#                     '   <div>Movimenti: <strong>{}</strong></div>'
+#                     '   <a href="{}" style="background: white; color: #374151; padding: 4px 10px; '
+#                     '      border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; font-weight: 500; '
+#                     '      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">'
+#                     '       ⬅️ Torna al Conto'
+#                     '   </a>'
+#                     '</div>',
+#                     conto.denominazione,
+#                     url_ritorno_conto
+#                 )
+#                 storage = messages.get_messages(request)
+#                 gia_presente = any(str(m.message) == str(messaggio) for m in storage)
+#                 storage.used = False
+#                 if not gia_presente:
+#                     self.message_user(request, messaggio, level=messages.INFO, extra_tags='persistent')
+#
+#         # 2. CALCOLO COMPLETO DEL SALDO IN MEMORIA (DIZIONARIO CACHE PER ID)
+#         # Questo dizionario conterrà una mappa statica: { id_movimento: saldo_progressivo }
+#         self._saldo_cache = {}
+#
+#         if conto_focus_id:
+#             c_focus = str(conto_focus_id)
+#
+#             # Estraiamo TUTTI i movimenti del conto in ordine cronologico ferreo (dal più vecchio al più recente)
+#             # Questo garantisce che la matematica del contatore (20190509.000001) e della data sia impeccabile
+#             tutti_i_movimenti = self.model.objects.filter(
+#                 Q(conto_id=conto_focus_id) | Q(conto_destinazione_id=conto_focus_id)
+#             ).order_by('contatore')
+#
+#             saldo_accumulato = 0.0
+#
+#             # Eseguiamo il calcolo progressivo una volta sola per tutta la storia del conto
+#             for mov in tutti_i_movimenti:
+#                 try:
+#                     imp = float(mov.importo) if mov.importo else 0.0
+#                 except (ValueError, TypeError):
+#                     imp = 0.0
+#
+#                 # Applichiamo la tua regola esatta per determinare l'impatto sul saldo
+#                 if mov.tipo == 'T' and str(mov.conto_destinazione_id) == c_focus:
+#                     saldo_accumulato += imp
+#                 else:
+#                     segno_nativo = int(mov.segno) if hasattr(mov, 'segno') and mov.segno is not None else 1
+#                     saldo_accumulato += (imp * segno_nativo)
+#
+#                 # Salviamo il saldo calcolato indicizzandolo con la Primary Key del movimento
+#                 self._saldo_cache[mov.pk] = saldo_accumulato
+#
+#         self.request = request
+#         return super().changelist_view(request, extra_context=extra_context)
 
 
 @admin.register(Conto)
 class ContoAdmin(BaseArchivioAdmin):
-    list_display = ('denominazione','visualizza_saldo','tipo','conto_appoggio','visualizza_saldo_reale',highlight_deleted,'link_ricerca_avanzata')  # Colonne da mostrare nella tabella di riepilogo
+    list_display = ('denominazione','tipo','conto_appoggio',highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
     #readonly_fields = ('barra_strumenti_e_ricerca',)
     inlines = [MovimentoUnificatoInline]
     list_display_links = ('denominazione',) # Campi cliccabili per entrare nella modifica
-    list_filter = (SafeDeleteAdminFilter,StatoContoFilter)
+    list_filter = (SafeDeleteAdminFilter,'chiuso',)
     search_fields = ('denominazione',) # Barra di ricerca (cerca nel titolo o nel nome dell'autore correlato)
     list_per_page = 16 # Paginazione automatica a 25 elementi per pagina
     fieldsets = [
@@ -996,9 +996,9 @@ class ContoAdmin(BaseArchivioAdmin):
         url = reverse('admin:money_trasferimento_add') + f"?conto={object_id}"
         return HttpResponseRedirect(url)
 
-    def get_queryset(self, request):
-       print ('request', request)
-       return super().get_queryset(request).con_saldo()
+    #def get_queryset(self, request):
+    #   print ('request', request)
+    #   return super().get_queryset(request).con_saldo()
 
     @admin.display(description='Saldo', ordering='_saldo_calcolato')
     def visualizza_saldo(self, obj):

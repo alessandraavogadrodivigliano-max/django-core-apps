@@ -4,13 +4,15 @@ import base64
 from django.db import models,transaction
 from django_currentuser.db.models import CurrentUserField
 from django.core.validators import MinLengthValidator
-from core import BaseModel
+from core.models import BaseModel
 from decimal import Decimal
 from django.db.models.functions import Coalesce
 from datetime import date, timedelta
 from django.db.models import Sum, Q, Window, F, Case, When, Value, DecimalField
 from django.contrib.postgres.fields import ArrayField
 from django.db.models.expressions import RawSQL
+from django.contrib.auth import get_user_model
+from rubrica.models import Anagrafica
 
 
 class Categoria(models.Model):
@@ -30,7 +32,7 @@ class Categoria(models.Model):
 
     class Meta:
         managed = True
-        db_table = 'money"."categoria'
+        db_table = '"money"."categoria"'
         verbose_name = "Categoria"
         verbose_name_plural = "Categorie"
         # Ordina per nome di default, ma vedremo come ordinarle gerarchicamente nell'admin
@@ -74,61 +76,112 @@ class Soggetto(BaseModel):
     categoria_abituale = models.ForeignKey('Categoria', models.PROTECT, blank=True, null=True)
     old_id = models.CharField(max_length=22, unique=True, null=True)
 
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        User = get_user_model()
+        mappa_anagrafiche = {obj.old_id: obj for obj in Anagrafica.objects.all()}
+        mappa_categorie = {obj.old_id: obj for obj in Categoria.objects.all()}
+        records = []
+        for old_record in old_records:
+            if modo == 'I' or modo == 'M':
+                record = {}
+                record['old_id'] = old_record['id']
+                record['denominazione'] = old_record['denominazione'].strip()
+                if old_record['anagrafica_id']:
+                    record['anagrafica'] = mappa_anagrafiche[old_record['anagrafica_id']]
+                if old_record['categoria_id']:
+                    record['categoria_abituale'] = mappa_categorie[old_record['categoria_id']]
+                records.append(record)
+            else:
+                print ('Cancellazione mettendo deleted??')
+        istanzes = [cls(**dati) for dati in records]
+        for istance in istanzes:
+            cls.save(istance)
     def __str__(self):
         return f"{self.denominazione}"
 
     class Meta:
         managed = True
-        db_table = 'money"."soggetto'
+        db_table = '"money"."soggetto"'
         verbose_name = 'Soggetto'
         verbose_name_plural = 'Soggetti'
         ordering = ['denominazione']
 
 
-class ContoQuerySet(models.QuerySet):
-    def con_saldo(self):
-        """
-        Calcola il saldo totale usando SQL nativo per evitare conflitti di JOIN.
-        Garantisce compatibilità totale, nessun errore di compilazione e ordinamento perfetto.
-        """
-        sql_singolo_conto = """
-            COALESCE((SELECT SUM(importo) FROM money.movimento 
-                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'I'), 0.00) +
-            COALESCE((SELECT SUM(importo) FROM money.movimento 
-                    WHERE money.movimento.conto_destinazione_id = money.conto.id), 0.00) -
-            COALESCE((SELECT SUM(importo) FROM money.movimento 
-                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'P'), 0.00) -
-            COALESCE((SELECT SUM(importo) FROM money.movimento 
-                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'T'), 0.00) """
-
-
-        sql_conto_piu_appoggiati = """
-            COALESCE(( 
-                SELECT SUM(importo) FROM money.movimento 
-                WHERE (money.movimento.conto_id = money.conto.id OR money.movimento.conto_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
-                AND tipo = 'I' 
-            ), 0.00) +
-            COALESCE(( 
-                SELECT SUM(importo) FROM money.movimento 
-                WHERE (money.movimento.conto_destinazione_id = money.conto.id OR money.movimento.conto_destinazione_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
-            ), 0.00) -
-            COALESCE(( 
-                SELECT SUM(importo) FROM money.movimento 
-                WHERE (money.movimento.conto_id = money.conto.id OR money.movimento.conto_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
-                AND (tipo = 'P' OR tipo = 'T')
-            ), 0.00)
-        """
-        return self.annotate(_saldo_calcolato=RawSQL(sql_singolo_conto, []),
-                _saldo_reale_complessivo=RawSQL(sql_conto_piu_appoggiati, []))
-
+#class ContoQuerySet(models.QuerySet):
+#    def con_saldo(self):
+#        """
+#        Calcola il saldo totale usando SQL nativo per evitare conflitti di JOIN.
+#        Garantisce compatibilità totale, nessun errore di compilazione e ordinamento perfetto.
+#        """
+#        sql_singolo_conto = """
+#            COALESCE((SELECT SUM(importo) FROM money.movimento
+#                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'I'), 0.00) +
+#            COALESCE((SELECT SUM(importo) FROM money.movimento
+#                    WHERE money.movimento.conto_destinazione_id = money.conto.id), 0.00) -
+#            COALESCE((SELECT SUM(importo) FROM money.movimento
+#                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'P'), 0.00) -
+#            COALESCE((SELECT SUM(importo) FROM money.movimento
+#                    WHERE money.movimento.conto_id = money.conto.id AND tipo = 'T'), 0.00) """
+#
+#
+#        sql_conto_piu_appoggiati = """
+#            COALESCE((
+#                SELECT SUM(importo) FROM money.movimento
+#                WHERE (money.movimento.conto_id = money.conto.id OR money.movimento.conto_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
+#                AND tipo = 'I'
+#            ), 0.00) +
+#            COALESCE((
+#                SELECT SUM(importo) FROM money.movimento
+#                WHERE (money.movimento.conto_destinazione_id = money.conto.id OR money.movimento.conto_destinazione_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
+#            ), 0.00) -
+#            COALESCE((
+#                SELECT SUM(importo) FROM money.movimento
+#                WHERE (money.movimento.conto_id = money.conto.id OR money.movimento.conto_id IN (SELECT c_app.id FROM money.conto c_app WHERE c_app.conto_appoggio_id = conto.id))
+#                AND (tipo = 'P' OR tipo = 'T')
+#            ), 0.00)
+#        """
+#        return self.annotate(_saldo_calcolato=RawSQL(sql_singolo_conto, []),
+#                _saldo_reale_complessivo=RawSQL(sql_conto_piu_appoggiati, []))
+#
 class Conto(BaseModel):
     codice = models.CharField(max_length=15)
     conto_appoggio = models.ForeignKey('self', models.DO_NOTHING, blank=True, null=True)
     denominazione = models.CharField(max_length=50)
     chiuso = models.BooleanField(blank=True, null=True, default=False)
     tipo = models.ForeignKey('TipoConto', models.DO_NOTHING, blank=True, null=True)
-    old_id = models.CharField(max_length=22, unique=True, blank=True,null=True)
-    objects = ContoQuerySet.as_manager()
+    old_id = models.CharField(max_length=22, blank=True,null=True)
+    #objects = ContoQuerySet.as_manager()
+
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        User = get_user_model()
+        mappa_tipi_conto = {obj.old_id: obj for obj in TipoConto.objects.all()}
+        mappa_conti = {obj.old_id: obj for obj in cls.objects.all()}
+        records = []
+        for old_record in old_records:
+            if modo == 'I' or modo == 'M':
+                record = {}
+                record['old_id'] = old_record['id']
+                record['created_at'] = old_record['__ins_ts']
+                record['updated_at'] = old_record['__mod_ts']
+                record['deleted'] = old_record['__del_ts']
+                record['codice'] = old_record['codice'].strip()
+                if old_record['conto_appoggio_id']:
+                    record['conto_appoggio'] = mappa_conti[old_record['conto_appoggio_id']]
+                record['denominazione'] = old_record['descrizione'].strip()
+                record['chiuso'] = True if old_record['chiuso'] == 't' else False
+                record['tipo'] = mappa_tipi_conto[old_record['tipo_id']]
+                records.append(record)
+            else:
+                print ('Cancellazione mettendo deleted??')
+        istanzes = [cls(**dati) for dati in records]
+        for istance in istanzes:
+            cls.save(istance)
+
+
+
+
 
     def __str__(self):
         # Se il nome è presente (caso normale), mostra il nome reale nel breadcrumb e ovunque
@@ -137,6 +190,7 @@ class Conto(BaseModel):
 
         # Fallback di sicurezza solo se l'oggetto è completamente vuoto o in creazione
         return f"Nuovo Conto ({self.pk})" if self.pk else "Nuovo Conto"
+
 
 
     def calcola_saldo(self) -> Decimal:
@@ -195,7 +249,7 @@ class Conto(BaseModel):
 
     class Meta:
         managed = True
-        db_table = 'money"."conto'
+        db_table = '"money"."conto"'
         verbose_name = 'Conto'
         verbose_name_plural = 'Conti'
 
@@ -210,9 +264,28 @@ class Mese(BaseModel):
     def __str__(self):
         return f"{self.anno} {self.mese}"
 
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        records = []
+        for old_record in old_records:
+            if modo == 'I' or modo == 'M':
+                record ={}
+                record['anno'] = old_record['anno'].strip()
+                record['mese'] = old_record['mese'].strip()
+                record['da_elaborare'] = old_record['da_elaborare']
+                record['chiuso'] = old_record['chiuso']
+                record['old_id'] = old_record['id']
+                records.append(record)
+            else:
+                print ('Cancellazione mettendo deleted??')
+        istanzes = [cls(**dati) for dati in records]
+        for istance in istanzes:
+            cls.save(istance)
+
+
     class Meta:
         managed = True
-        db_table = 'money"."mese'
+        db_table = '"money"."mese"'
         verbose_name = 'Mese'
         verbose_name_plural = 'Mesi'
 
@@ -267,7 +340,7 @@ class DistintaAccorpamento(models.Model):
 
     class Meta:
         managed = True
-        db_table = 'money"."distinta_accorpamento' #ex riconciliazione
+        db_table = '"money"."distinta_accorpamento"' #ex riconciliazione
         verbose_name = "Accorpamento Movimenti"
         verbose_name_plural = "Accorpamenti Movimenti"
 
@@ -309,7 +382,7 @@ class Movimento(models.Model):
 
     class Meta:
         managed = True
-        db_table = 'money"."movimento'
+        db_table = '"money"."movimento"'
         verbose_name = 'Movimenti'
         verbose_name_plural = 'Movimento'
 
@@ -376,15 +449,30 @@ class CategoriaMovimento(models.Model):
 
     class Meta:
         managed = True
-        db_table = 'money"."categoria_movimento'
+        db_table = '"money"."categoria_movimento"'
 
     def __str__(self):
         # Forza il ritorno a stringa vuota: questo eliminerà per sempre il testo "I - 10" dalla tabella!
         return ""
 
-class Trasferimento(Movimento):
+class Trasferimento(BaseModel):
+    contatore = models.CharField(max_length=14, blank=True, null=True)
+    data = models.DateField()
+    conto_da = models.ForeignKey('Conto',models.PROTECT,related_name='trasferimenti_negativi',verbose_name="Conto",db_index=True)
+    conto_a = models.ForeignKey(Conto,on_delete=models.PROTECT,related_name='trasferimenti_positivi',null=True,blank=True,
+        verbose_name="Conto di Destinazione (Ricevente)",db_index=True)
+    mese = models.ForeignKey('Mese', models.PROTECT, blank=True, null=True)
+    importo = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+
+    note = models.TextField(blank=True, null=True)
+    old_conto_da_id = models.CharField(max_length=22, blank=True, null=True)
+    old_conto_a_id = models.CharField(max_length=22, blank=True, null=True)
+    old_mese_id = models.CharField(max_length=22, blank=True, null=True)
+    old_id = models.CharField(max_length=22, unique=True, null=True)
+    old_riconciliazione_id = models.CharField(max_length=22,  blank=True, null=True)
     class Meta:
-        proxy = True
+        managed = True
+        db_table = '"money"."trasferimento"'
         verbose_name = "Trasferimento"
         verbose_name_plural = "Trasferimenti"
 
@@ -395,12 +483,50 @@ class TipoConto(BaseModel):
     disponibilta = models.BooleanField()
     is_tabellina = True
 
+    @classmethod
+    def aggiornaDaLog(cls, modo, record):
+        User = get_user_model()
+        if modo == 'I' or modo == 'M':
+            record['old_id'] = record['id']
+            del record['id']
+            del record['giorni_visualizzati']
+            del record['riconciliazione']
+            dati_puliti = {}
+            for k, v in record.items():
+                if k == '__ins_ts':
+                    dati_puliti['created_at'] = v
+                elif k == '__mod_ts':
+                    dati_puliti['updated_at'] = v
+                elif k == '__del_ts':
+                    dati_puliti['deleted'] = v
+                elif k == '__ins_user':
+                    if not v:
+                        dati_puliti['ins_user'] = User.objects.get(username='ale')
+                elif k == 'mod_user_id':
+                    dati_puliti['mod_user'] = User.objects.get(username='ale')
+                elif k == 'del_user_id':
+                    dati_puliti['del_user'] = User.objects.get(username='ale')
+                elif k == 'codice':
+                    dati_puliti['codice'] = v.strip()
+                elif k == 'disponibilita':
+                    record['disponibilita'] = True if v == 't' else False
+                else:
+                    dati_puliti[k] = v
+            record_id = None
+            if modo == 'M':
+                record = cls.objects.get(old_id=dati_puliti['old_id'])
+                record_id =record.id
+            istanza, creato = cls.objects.update_or_create(id=record_id, defaults=dati_puliti)
+        else:
+            record = cls.objects.get(old_id=record['old_id'])
+            eliminati, dettagli = cls.objects.filter(id=record.id).delete()
+
     def __str__(self):
         return f"{self.descrizione}"
 
     class Meta:
         managed = True
-        db_table = 'money"."tipo_conto'
+        db_table = '"money"."tipo_conto"'
         verbose_name = 'Tipo Conto'
         verbose_name_plural = 'Tipi Conto'
 
@@ -420,9 +546,26 @@ class Giorno(models.Model):
 
     class Meta:
         managed = True
-        db_table = 'money"."giorno'
+        db_table = '"money"."giorno"'
         verbose_name = 'Giorno movimento'
         verbose_name_plural = 'Giorni movimento'
+
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        records = []
+        for old_record in old_records:
+            if modo == 'I' or modo == 'M':
+                record = {}
+                record['data'] = old_record['data']
+                record['contatore'] = old_record['contatore']
+                if old_record['numeri_liberi']:
+                    record['numeri_liberi'] = old_record['numeri_liberi'].split(',')
+                records.append(record)
+            else:
+                print('Cancellazione mettendo deleted??')
+        istanzes = [cls(**dati) for dati in records]
+        for istance in istanzes:
+            cls.save(istance)
 
     @classmethod
     def getNumero(cls, data):

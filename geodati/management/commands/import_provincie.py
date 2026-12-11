@@ -8,21 +8,22 @@ class Command(BaseCommand):
     help = "Importa Provincie"
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/provincie.csv')
-        mappa_regioni = {obj.nome: obj for obj in Regione.objects.all()}
+        doc = Path('/Users/ale/Desktop/DatiDaImportare/Geodati/provincie.csv')
+        mappa_regioni = {obj.sigla: obj for obj in Regione.objects.all()}
         with open(doc, 'r', encoding='utf-8') as f:
-            reader = csv.reader(f,delimiter=';')
+            reader = csv.DictReader(f, quotechar='"', skipinitialspace=True, delimiter=';')
+
             records = []
-            for n,rowList in enumerate(reader):
+            for n,row in enumerate(reader):
                 record={}
-                if '/' in rowList[2]:
-                    regione = rowList[2].split('/')[0]
-                else:
-                    regione = rowList[2]
-                regione = mappa_regioni[regione]
-                record['sigla'] = rowList[0]
-                record['nome'] = rowList[1]
-                record['regione'] =regione
+                for k, v in row.items():
+                    if v == '':
+                        record[k] = None
+                    else:
+                        record[k] = v
+                del record['codice']
+                regione = mappa_regioni[record['regione']]
+                record['regione'] = regione
                 records.append(record)
             istanzes = [Provincia(**dati) for dati in records]
             for istance in istanzes:

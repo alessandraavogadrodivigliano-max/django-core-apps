@@ -30,7 +30,7 @@ class Command(BaseCommand):
         return result
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/Desktop/anagrafica.csv')
+        doc = Path('/Users/ale/Desktop/DatiDaImportare/Rubrica/anagrafiche.csv')
         mappa_comuni = {obj.denominazione: obj for obj in Comune.objects.all()}
         mappa_nazioni =  {obj.code: obj for obj in Nazione.objects.all()}
         with open(doc, 'r', encoding='utf-8') as f:

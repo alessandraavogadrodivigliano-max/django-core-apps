@@ -8,14 +8,18 @@ class Command(BaseCommand):
     help = "Importa Regioni"
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/regioni.csv')
+        doc = Path('/Users/ale/Desktop/DatiDaImportare/Geodati/regioni.csv')
         with open(doc, 'r', encoding='utf-8') as f:
-            reader = csv.reader(f)
+            reader = csv.DictReader(f, quotechar='"', skipinitialspace=True, delimiter=';')
             records = []
-            for n,rowList in enumerate(reader):
-                record={}
-                record['sigla'] = rowList[8]
-                record['nome'] = rowList[2]
+            for n, row in enumerate(reader):
+                record = {}
+                for k, v in row.items():
+                    if v == '':
+                        record [k] = None
+                    else:
+                        record[k] = v
+                del record['id']
                 records.append(record)
             istanzes = [Regione(**dati) for dati in records]
             for istance in istanzes:

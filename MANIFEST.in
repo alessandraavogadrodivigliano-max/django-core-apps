@@ -6,3 +6,5 @@ recursive-include rubrica/templates *
 recursive-include rubrica/static *
 recursive-include sistema/templates *
 recursive-include sistema/static *
+recursive-include core/templates *
+recursive-include core/static *
