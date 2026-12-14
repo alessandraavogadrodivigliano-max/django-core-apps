@@ -6,11 +6,11 @@ from .forms import MovimentoForm,TrasferimentoForm,CategoriaMovimentoInlineForm,
 from safedelete.admin import SafeDeleteAdminFilter, highlight_deleted
 from django.urls import reverse
 from django.utils.html import format_html
-from unfold.decorators import action
+from unfold.decorators import action as unfold_action
 from django.apps import apps
+from django import forms
 from core.admin import BaseTabellaAdmin,BaseArchivioAdmin
 from django.utils.safestring import mark_safe
-from datetime import datetime
 from django.http import HttpResponse,HttpResponseRedirect
 from decimal import Decimal
 from django.db import models
@@ -19,15 +19,16 @@ from django.forms import Textarea
 from django.forms import DateInput
 from django.db.models import Q, Sum, OuterRef, Exists
 from django.utils import timezone
-import datetime
 from datetime import timedelta
-from django.urls import path
+from django.urls import path,reverse_lazy
 from django.template.loader import render_to_string
 import json
-from unfold.contrib.filters.admin import RangeDateFilter
-from djangoql.admin import DjangoQLSearchMixin
 from django.forms.models import BaseInlineFormSet
-
+from treebeard.forms import MoveNodeForm, movenodeform_factory
+from unfold.decorators import display as  unfold_display
+from treebeard.admin import TreeAdmin
+from unfold.datasets import BaseDataset
+from django.shortcuts import redirect
 
 class StatoContoFilter(admin.SimpleListFilter):
     title = 'Stato del conto'
@@ -60,26 +61,25 @@ class StatoContoFilter(admin.SimpleListFilter):
 
 class TornaA_ServizioMixin:
     actions_list = ["action_torna_a_servizio"]
-
-    @action(description="Torna alle Tabelle di Servizio")
+    @unfold_action(description="Torna alle Tabelle di Servizio")
     def action_torna_a_servizio(self, request):
         url = reverse("admin:money_tabellinamoney_changelist")
         return HttpResponseRedirect(url)
 
-class UltimoNodoFilter(admin.SimpleListFilter):
-    """Filtro per isolare istantaneamente gli ultimi nodi (foglie)."""
-    title = 'Livello Nodo'
-    parameter_name = 'tipo_nodo'
-
-    def lookups(self, request, model_admin):
-        return (('ultimo', 'Solo Ultimi Nodi (Foglie)'),('padre', 'Solo Nodi con Figli'),)
-
-    def queryset(self, request, queryset):
-        if self.value() == 'ultimo':
-            return queryset.filter(children__isnull=True)
-        if self.value() == 'padre':
-            return queryset.filter(children__isnull=False).distinct()
-        return queryset
+#class UltimoNodoFilter(admin.SimpleListFilter):
+#    """Filtro per isolare istantaneamente gli ultimi nodi (foglie)."""
+#    title = 'Livello Nodo'
+#    parameter_name = 'tipo_nodo'
+#
+#    def lookups(self, request, model_admin):
+#        return (('ultimo', 'Solo Ultimi Nodi (Foglie)'),('padre', 'Solo Nodi con Figli'),)
+#
+#    def queryset(self, request, queryset):
+#        if self.value() == 'ultimo':
+#            return queryset.filter(children__isnull=True)
+#        if self.value() == 'padre':
+#            return queryset.filter(children__isnull=False).distinct()
+#        return queryset
 
 @admin.register(Soggetto)
 class SoggettoAdmin(BaseArchivioAdmin):
@@ -90,47 +90,120 @@ class SoggettoAdmin(BaseArchivioAdmin):
     list_per_page = 16 # Paginazione automatica a 25 elementi per pagina
     fields = ['denominazione', 'anagrafica', 'categoria_abituale',]
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "categoria_abituale":
+            qs = Categoria.objects.filter(attiva=True, numchild=0).order_by("path")
+            return CategoriaFogliaChoiceField(
+                queryset=qs,
+                required=not db_field.blank,
+                label=db_field.verbose_name,
+            )
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+class CategoriaFogliaChoiceField(forms.ModelChoiceField):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Costruisce una mappa {path: descrizione} con UNA SOLA query su tutto l'albero
+        tutte = dict(Categoria.objects.values_list("path", "descrizione"))
+        steplen = Categoria.steplen  # Di solito 4 in treebeard
+        self.percorsi_cache = {}
+        for path, desc in tutte.items():
+            # Ricostruisce i prefissi del path (es. '0001', '00010002', '000100020003')
+            pezzi = [tutte[path[:i]] for i in range(steplen, len(path) + 1, steplen) if path[:i] in tutte]
+            self.percorsi_cache[path] = "/".join(filter(None, pezzi))
+
+    def label_from_instance(self, obj):
+        # Restituisce il percorso ereditato nella tendina (es. "Spesa / Ristr. Santa Lucia / Idraulico")
+        return self.percorsi_cache.get(obj.path, obj.descrizione)
+
 @admin.register(Categoria)
-class CategoriaAdmin(DjangoQLSearchMixin,ModelAdmin):
-    # SOSTITUITO: 'nome_indentato' con 'percorso_completo' per vedere tutta la gerarchia estesa
-    list_display = ('percorso_completo', 'parent_display', 'stato_nodo')
-    search_fields = ('nome',)
-    list_filter = (UltimoNodoFilter, 'parent')
-    fields = ['nome', 'parent', ]
+class CategoriaAdmin(ModelAdmin):
+    # Form nativo di Treebeard per scegliere posizione e genitore
+    form = movenodeform_factory(Categoria)
+    ordering = ["path"]
+    list_per_page = 20
+    get_form = TreeAdmin.get_form
+    list_display = [
+        "albero_categoria",
+        "descrizione",
+        "badge_rendiconto",
+        "badge_stato",
+        "gruppo_rendiconto",
+    ]
+    list_display_links = ["albero_categoria"]
+    list_filter = ["rendiconto", "attiva", "gruppo_rendiconto"]
+    search_fields = ["descrizione", "old_id"]
+    readonly_fields = ["old_id", "ins_user", "ins_ts", "mod_ts", "del_ts"]
+    actions = ["ripristina_selezionati"]
 
-    def percorso_completo(self, obj):
-        """Mostra il nome completo gerarchico. Se è l'ultimo nodo lo evidenzia in grassetto."""
-        if obj.is_leaf:
-            # Usiamo f-string protetta da mark_safe per evitare del tutto i bug di format_html
-            from django.utils.safestring import mark_safe
-            return mark_safe(f'<strong>{obj.nome_completo}</strong>')
-        return obj.nome_completo
-    percorso_completo.short_description = 'Percorso Categoria'
+    @admin.action(description="Ripristina categorie selezionate (e sottocategorie)",) # Icona Material Symbols in Unfold)
+    def ripristina_selezionati(self, request, queryset):
+        count = 0
+        for obj in queryset:
+            # Usa il metodo del modello che riattiva sia i discendenti che gli eventuali padri
+            obj.undelete(riattiva_antenati=True)
+            count += 1
 
-    def parent_display(self, obj):
-        return obj.parent.nome if obj.parent else "—"
-    parent_display.short_description = 'Categoria Padre'
+        self.message_user(
+            request,
+            f"Ripristinate {count} categorie selezionate (incluse sottocategorie e cartelle padre).",
+            level=messages.SUCCESS,
+        )
 
-    def stato_nodo(self, obj):
-        """Mostra un badge Tailwind (stile Unfold) per identificare l'ultimo nodo."""
-        if obj.is_leaf:
-            from django.utils.safestring import mark_safe
-            # Rimuoviamo format_html e usiamo mark_safe con una stringa pre-formattata
-            return mark_safe(
-                '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">'
-                'Ultimo Nodo 🍃'
-                '</span>')
-        from django.utils.safestring import mark_safe
-        return mark_safe('<span class="text-xs text-gray-400">Nodo Intermedio</span>')
-    stato_nodo.short_description = 'Tipo Struttura'
+    # Organizzazione pulita dei campi nella scheda di modifica di Unfold
+    def get_fieldsets(self, request, obj=None):
+        return (
+            ("Voce e Gerarchia",
+                {"fields": (
+                        "descrizione",
+                        "ordine",
+                        "treebeard_position",  # <-- Rimessi qui per farli disegnare da Unfold
+                        "treebeard_ref_node",),},),
+            ("Dati Contabili e Rendiconto",
+                {"fields": (
+                        ("rendiconto", "attiva"),
+                        ("gruppo_rendiconto", "riclass_id"),),},),
+            ("Metadati e Storico",
+                {"classes": ["collapse"],
+                    "fields": (
+                        "old_id",
+                        ("ins_user", "ins_ts"),
+                        ("mod_ts", "del_ts"),),},),)
 
-    def get_queryset(self, request):
-        qs = super().get_queryset(request)
-        return qs.select_related('parent').prefetch_related('children').order_by('parent__nome', 'nome')
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        # Evita che Django 6 cerchi _position e _ref_node_id tra i campi del DB
+        if "fields" in kwargs and kwargs["fields"] is not None:
+            kwargs["fields"] = [f for f in kwargs["fields"] if f not in ("_position", "_ref_node_id")]
+        return super().get_form(request, obj, change=change, **kwargs)
+
+    @unfold_display(description="Categoria / Gerarchia")
+    def albero_categoria(self, obj):
+        # Usa mark_safe per le entità HTML fisse, oppure padding-left dinamico
+        indent = mark_safe("&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;" * (obj.depth - 1))
+        is_folder = obj.numchild > 0
+        icon = "folder" if is_folder else "receipt_long"
+        weight = "font-semibold" if is_folder else "font-normal"
+        return format_html(
+            '<span class="inline-flex items-center gap-1.5 {}">'
+            '{}<span class="material-symbols-outlined text-base text-gray-400">{}</span> {}'
+            "</span>",
+            weight,indent,icon,obj.descrizione,)
+
+    @unfold_display(
+        description="Rendiconto",
+        label={"Incluso": "success","Escluso": "warning",},)
+
+    def badge_rendiconto(self, obj):
+        return "Incluso" if obj.rendiconto else "Escluso"
+
+    @unfold_display(description="Stato",label={"Attiva": "info",},)
+    def badge_stato(self, obj):
+        return "Attiva" if obj.attiva else "Non attiva"
 
 @admin.register(TipoConto)
 class TipoContoAdmin(TornaA_ServizioMixin,BaseTabellaAdmin):
-    list_display = ('_','codice','descrizione',highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
+    list_display = ('_','codice','descrizione','disponibilita',highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
     list_filter = (SafeDeleteAdminFilter,)
     list_display_links = None
     search_fields = ('codice','descrizione',)  # Barra di ricerca (cerca nel titolo o nel nome dell'autore correlato)
@@ -143,65 +216,65 @@ class TipoContoAdmin(TornaA_ServizioMixin,BaseTabellaAdmin):
         # Mostra una cartella, una matita o una freccia per l'eventuale dettaglio
         return mark_safe('✏️')
 
-class EstrattoContoDinamicoInline(TabularInline):
-    # Usiamo un metodo personalizzato 'link_modifica_contestuale' al posto del campo data standard
-    model = Movimento
-    fields = ('link_modifica_contestuale', 'tipo', 'visualizza_impatto', 'visualizza_saldo_progressivo', 'note')
-    readonly_fields = fields
-    extra = 0
-    can_delete = False
-    verbose_name_plural = "📊 Estratto Conto (Filtro Settimana Attiva)"
-
-
-    def get_queryset(self, request):
-        """Intercetta i filtri data passati nell'URL GET, altrimenti applica la settimana corrente"""
-        conto_id = self.instance.pk
-        if not conto_id:
-            return Movimento.objects.none()
-
-        # Leggiamo eventuali filtri custom passati via GET (es: ?dal=2026-03-01&al=2026-03-07)
-        data_inizio_str = request.GET.get('dal')
-        data_fine_str = request.GET.get('al')
-
-        try:
-            if data_inizio_str and data_fine_str:
-                data_inizio = datetime.strptime(data_inizio_str, "%Y-%m-%d").date()
-                data_fine = datetime.strptime(data_fine_str, "%Y-%m-%d").date()
-            else:
-                data_inizio, data_fine = self.instance.get_date_settimana_corrente()
-        except ValueError:
-            data_inizio, data_fine = self.instance.get_date_settimana_corrente()
-
-        return self.instance.ottieni_estratto_conto(data_inizio, data_fine)
-
-    def link_modifica_contestuale(self, obj):
-        """Genera il link di reindirizzamento intelligente alla form corretta"""
-        if obj.tipo == 'T':
-            # Porta alla form del Proxy Model Trasferimento
-            url = reverse('admin:money_trasferimento_change', args=[obj.pk])
-        else:
-            # Porta alla form del Movimento ordinario
-            url = reverse('admin:money_movimento_change', args=[obj.pk])
-
-        data_str = obj.data.strftime("%d/%m/%Y") if obj.data else "Senza Data"
-        return mark_safe(f'<a href="{url}" class="text-primary-600 font-semibold hover:underline">{data_str} 📝</a>')
-
-    link_modifica_contestuale.short_description = "Data Movimento (Clicca per modificare)"
-
-    def visualizza_impatto(self, obj):
-        valore = getattr(obj, 'impatto', Decimal('0.00'))
-        colore = "text-green-600 font-bold" if valore >= 0 else "text-red-600 font-bold"
-        segno = "+" if valore >= 0 else ""
-        return mark_safe(f'<span class="{colore}">{segno}€ {valore:,.2f}</span>')
-
-    visualizza_impatto.short_description = "Importo"
-
-    def visualizza_saldo_progressivo(self, obj):
-        valore = getattr(obj, 'saldo_progressivo', Decimal('0.00'))
-        return f"€ {valore:,.2f}"
-
-    visualizza_saldo_progressivo.short_description = "Saldo Progressivo"
-
+#class EstrattoContoDinamicoInline(TabularInline):
+#    # Usiamo un metodo personalizzato 'link_modifica_contestuale' al posto del campo data standard
+#    model = Movimento
+#    fields = ('link_modifica_contestuale', 'tipo', 'visualizza_impatto', 'visualizza_saldo_progressivo', 'note')
+#    readonly_fields = fields
+#    extra = 0
+#    can_delete = False
+#    verbose_name_plural = "📊 Estratto Conto (Filtro Settimana Attiva)"
+#
+#
+#    def get_queryset(self, request):
+#        """Intercetta i filtri data passati nell'URL GET, altrimenti applica la settimana corrente"""
+#        conto_id = self.instance.pk
+#        if not conto_id:
+#            return Movimento.objects.none()
+#
+#        # Leggiamo eventuali filtri custom passati via GET (es: ?dal=2026-03-01&al=2026-03-07)
+#        data_inizio_str = request.GET.get('dal')
+#        data_fine_str = request.GET.get('al')
+#
+#        try:
+#            if data_inizio_str and data_fine_str:
+#                data_inizio = datetime.strptime(data_inizio_str, "%Y-%m-%d").date()
+#                data_fine = datetime.strptime(data_fine_str, "%Y-%m-%d").date()
+#            else:
+#                data_inizio, data_fine = self.instance.get_date_settimana_corrente()
+#        except ValueError:
+#            data_inizio, data_fine = self.instance.get_date_settimana_corrente()
+#
+#        return self.instance.ottieni_estratto_conto(data_inizio, data_fine)
+#
+#    def link_modifica_contestuale(self, obj):
+#        """Genera il link di reindirizzamento intelligente alla form corretta"""
+#        if obj.tipo == 'T':
+#            # Porta alla form del Proxy Model Trasferimento
+#            url = reverse('admin:money_trasferimento_change', args=[obj.pk])
+#        else:
+#            # Porta alla form del Movimento ordinario
+#            url = reverse('admin:money_movimento_change', args=[obj.pk])
+#
+#        data_str = obj.data.strftime("%d/%m/%Y") if obj.data else "Senza Data"
+#        return mark_safe(f'<a href="{url}" class="text-primary-600 font-semibold hover:underline">{data_str} 📝</a>')
+#
+#    link_modifica_contestuale.short_description = "Data Movimento (Clicca per modificare)"
+#
+#    def visualizza_impatto(self, obj):
+#        valore = getattr(obj, 'impatto', Decimal('0.00'))
+#        colore = "text-green-600 font-bold" if valore >= 0 else "text-red-600 font-bold"
+#        segno = "+" if valore >= 0 else ""
+#        return mark_safe(f'<span class="{colore}">{segno}€ {valore:,.2f}</span>')
+#
+#    visualizza_impatto.short_description = "Importo"
+#
+#    def visualizza_saldo_progressivo(self, obj):
+#        valore = getattr(obj, 'saldo_progressivo', Decimal('0.00'))
+#        return f"€ {valore:,.2f}"
+#
+#    visualizza_saldo_progressivo.short_description = "Saldo Progressivo"
+#
 class DistintaAccorpamentoInline(TabularInline):
     model = DistintaAccorpamento
     list_display = ('data', 'nome', highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
@@ -276,22 +349,44 @@ class MovimentoFlessibileFormSet(BaseInlineFormSet):
             self.new_objects = []
         return self.new_objects
 
-class MovimentoUnificatoInline(TabularInline):
+class MovimentoDatasetAdmin(ModelAdmin):
     model = Movimento
-    formset = MovimentoFlessibileFormSet
-    template = "admin/money/inline_custom.html"
+    list_display = ["data", "tipo", "soggetto",]
+    list_display_links = ["data", "tipo"]  # Cliccando apre la Form di MovimentoAdmin!
+    search_fields = ["data"]
+    list_per_page = 25
+
+    @unfold_display(description="Importo")
+    def importo_fmt(self, obj):
+        color = "text-emerald-600" if obj.importo >= 0 else "text-red-600"
+        return format_html('<span class="font-mono font-medium {}">€ {}</span>', color, obj.importo)
+
+
+class MovimentoDataset(BaseDataset):
+    model = Movimento
+    model_admin = MovimentoDatasetAdmin
+
+    def get_queryset(self):
+        # Filtra automaticamente solo i movimenti del Conto aperto in quel momento
+        return super().get_queryset().filter(conto=self.extra_context["object"])
+
+class MovimentoInline(TabularInline):
+    model = Movimento
+    extra = 0
+    max_num = 0
+    can_delete = False  # Evita la cancellazione rapida nella tabella
+    show_change_link = True
+    #formset = MovimentoFlessibileFormSet
+    #template = "admin/money/inline_custom.html"
     fields = ('data', 'tipo_visibile', 'dettaglio_destinazione', 'importo_allineato', 'soggetto','note', 'saldo_progressivo','link_modifica')
     readonly_fields = ('data', 'tipo_visibile', 'dettaglio_destinazione','importo_allineato', 'soggetto','note', 'saldo_progressivo','link_modifica')
     fk_name = 'conto'
-    extra = 0
-    can_delete = False
-    max_num = 0
     per_page = 10
     djangoql_completion = True
     verbose_name = "Movimento"
     verbose_name_plural = "Lista Movimenti del Conto negli ultimi 45 giorni"
     ordering = ("-data",)
-    _parent_obj = None
+    #_parent_obj = None
 
 
     @admin.display(description="Saldo Progressivo")
@@ -391,8 +486,8 @@ class MovimentoUnificatoInline(TabularInline):
 
 class CategoriaMovimentoInline(TabularInline):
     model = CategoriaMovimento#
-    form = CategoriaMovimentoInlineForm
-    formset = CategoriaMovimentoInLineFormSet
+    #form = CategoriaMovimentoInlineForm
+    #formset = CategoriaMovimentoInLineFormSet
     extra = 1 # Numero di righe vuote da mostrare per il caricamento rapido
     fields = ["categoria", "importo", "note"]
     formfield_overrides = {
@@ -941,9 +1036,10 @@ class TrasferimentoAdmin(BaseArchivioAdmin):
 
 @admin.register(Conto)
 class ContoAdmin(BaseArchivioAdmin):
-    list_display = ('denominazione','tipo','conto_appoggio',highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
+    list_display = ('denominazione','tipo','conto_appoggio','badge_attivo',highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
     #readonly_fields = ('barra_strumenti_e_ricerca',)
-    inlines = [MovimentoUnificatoInline]
+    inlines = [MovimentoInline]
+    actions_detail = ["aggiungi_movimento"]
     list_display_links = ('denominazione',) # Campi cliccabili per entrare nella modifica
     list_filter = (SafeDeleteAdminFilter,'chiuso',)
     search_fields = ('denominazione',) # Barra di ricerca (cerca nel titolo o nel nome dell'autore correlato)
@@ -951,51 +1047,52 @@ class ContoAdmin(BaseArchivioAdmin):
     fieldsets = [
         ("Pannello Operativo Conto", {
             "fields": [("codice","denominazione",'tipo' ),  # Codice e Chiuso sulla stessa riga
-            ( "conto_appoggio","chiuso",),],
-        }),
-    ]
-    display = {
-        "denominazione": {
-            "align": "left",  # Allinea a sinistra il testo e il link
-        },
-    }
-    #display = {"saldo_attuale": {"align": "right",},}
-    actions = ['action_torna_a_servizio']
-    actions_detail = ["nuovo_movimento", "nuovo_trasferimento"]
+            ( "conto_appoggio","chiuso",),],}),]
+    display = {"denominazione": {"align": "left",},}
+    #actions = ['action_torna_a_servizio']
+    #actions_detail = ["nuovo_movimento", "nuovo_trasferimento"]
     ordering = ['denominazione', ]
 
-    @admin.display(description="Tutti i movimenti")
-    def link_ricerca_avanzata(self, obj):
-        if not obj or not obj.pk:
-            return "-"
+    @unfold_action(description="Nuovo Movimento", icon="add")
+    def aggiungi_movimento(self, request, object_id):
+        url = reverse_lazy("admin:money_movimento_add")
+        return redirect(f"{url}?conto={object_id}")
 
-        # 1. Generiamo l'URL in modo pulito
-        url_estratto = reverse('admin:money_estrattocontoproxy_changelist')
+    @unfold_display(description="Stato", label={"Attivo": "success", "Chiuso": "danger"})
 
-        # 2. Usiamo format_html passando le variabili come argomenti DOPO la stringa
-        # Sostituiamo i vecchi {} delle f-string con {} standard di format_html
-        return format_html(
-            '<a href="{}?conto_focus={}" '
-            'class="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-4 py-2 rounded-lg text-sm transition-colors shadow-sm">'
-            '🔍 Apri Ricerca Avanzata'
-            '</a>',
-            url_estratto,
-            obj.pk)
+    def badge_attivo(self, obj):
+        return "Attivo" if not obj.chiuso else "Chiuso"
 
-    @action(description="Nuovo Movimento")
-    def nuovo_movimento(self, request, object_id):
-        if '_5F' in object_id:
-            object_id = object_id.replace('_5F', '_')
-        url = reverse('admin:money_movimento_add') + f"?conto={object_id}"
-        return HttpResponseRedirect(url)
+    #@admin.display(description="Tutti i movimenti")
+    #def link_ricerca_avanzata(self, obj):
+    #    if not obj or not obj.pk:
+    #        return "-"
+    #    # 1. Generiamo l'URL in modo pulito
+    #    url_estratto = reverse('admin:money_estrattocontoproxy_changelist')
+    #    # 2. Usiamo format_html passando le variabili come argomenti DOPO la stringa
+    #    # Sostituiamo i vecchi {} delle f-string con {} standard di format_html
+    #    return format_html(
+    #        '<a href="{}?conto_focus={}" '
+    #        'class="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-4 py-2 rounded-lg text-sm transition-colors shadow-sm">'
+    #        '🔍 Apri Ricerca Avanzata'
+    #        '</a>',
+    #        url_estratto,
+    #        obj.pk)
 
-    @action(description="Nuovo Trasferimento")
-    def nuovo_trasferimento(self, request, object_id):
-        if '_5F' in object_id:
-            object_id = object_id.replace('_5F', '_')
-        url = reverse('admin:money_trasferimento_add') + f"?conto={object_id}"
-        return HttpResponseRedirect(url)
+    #@unfold_action(description="Nuovo Movimento")
+    #def nuovo_movimento(self, request, object_id):
+    #    if '_5F' in object_id:
+    #        object_id = object_id.replace('_5F', '_')
+    #    url = reverse('admin:money_movimento_add') + f"?conto={object_id}"
+    #    return HttpResponseRedirect(url)
 
+    #@unfold_action(description="Nuovo Trasferimento")
+    #def nuovo_trasferimento(self, request, object_id):
+    #    if '_5F' in object_id:
+    #        object_id = object_id.replace('_5F', '_')
+    #    url = reverse('admin:money_trasferimento_add') + f"?conto={object_id}"
+    #    return HttpResponseRedirect(url)
+#
     #def get_queryset(self, request):
     #   print ('request', request)
     #   return super().get_queryset(request).con_saldo()
@@ -1063,6 +1160,7 @@ class MeseAdmin(BaseArchivioAdmin):
     list_per_page = 16 # Paginazione automatica a 25 elementi per pagina
     fields = ['anno','mese','chiave','da_elaborare','chiuso']
     readonly_fields = 'anno','mese','chiave','da_elaborare','chiuso'
+    ordering = ["-chiave",]
 
 @admin.register(TabellinaMoney)
 class TabellinaMoneyAdmin(ModelAdmin):
@@ -1097,7 +1195,9 @@ class TabellinaMoneyAdmin(ModelAdmin):
                 nome_tabella=model._meta.verbose_name_plural.capitalize(),
                 slug_modello=f"{model._meta.app_label}_{model._meta.model_name}"
             )
+            print (row.nome_tabella, row.slug_modello)
             fake_rows.append(row)
+
 
         # 2. Assegniamo la lista di istanze a Unfold
         cl.result_list = fake_rows

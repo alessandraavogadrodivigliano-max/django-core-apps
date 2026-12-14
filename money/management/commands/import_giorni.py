@@ -7,7 +7,7 @@ class Command(BaseCommand):
     help = "Importa Soggetti"
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/DatiDaTrasferire/giorno.csv')
+        doc = Path('/Users/ale/Desktop/DatiDaImportare/Money/giorno.csv')
         with open(doc, 'r', encoding='utf-8') as f:
             reader = csv.DictReader(f,quotechar='"',skipinitialspace=True,delimiter=';')
             records = []

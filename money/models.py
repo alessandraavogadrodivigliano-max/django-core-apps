@@ -13,67 +13,137 @@ from django.contrib.postgres.fields import ArrayField
 from django.db.models.expressions import RawSQL
 from django.contrib.auth import get_user_model
 from rubrica.models import Anagrafica
+from treebeard.mp_tree import MP_Node,MP_NodeManager, MP_NodeQuerySet
 
+class CategoriaQuerySet(MP_NodeQuerySet):
 
-class Categoria(models.Model):
-    nome = models.CharField(max_length=100)
-    parent = models.ForeignKey('self',on_delete=models.CASCADE,null=True,blank=True,
-                               related_name='children',verbose_name="Categoria Padre")
-    old_id = models.CharField(max_length=22, unique=True, null=True)
-    id = models.CharField(primary_key=True, max_length=22, blank=True, editable=False,
-            validators=[MinLengthValidator(22, 'Il campo deve essere lungo esattamente 22 caratteri.')])
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-    ins_user = CurrentUserField(related_name='%(app_label)s_%(class)s_ins')
-    mod_user = CurrentUserField(on_update=True,related_name='%(app_label)s_%(class)s_mod')
-    del_user = CurrentUserField(on_delete=models.SET_NULL,related_name='%(app_label)s_%(class)s_del',null=True)
+    def _set_attiva_cascata(self, stato: bool):
+        paths = list(self.values_list("path", flat=True))
+        if not paths:
+            return 0
+        query = models.Q()
+        for p in paths:
+            query |= models.Q(path__startswith=p)
+        return self.model.objects.filter(query).update(attiva=stato)
 
-    objects = models.Manager()
+    def delete(self):
+        updated_count = self._set_attiva_cascata(False)
+        return updated_count, {self.model._meta.label: updated_count}
+
+    def undelete(self):
+        return self._set_attiva_cascata(True)
+
+    def delete(self):
+        updated_count = self._set_attiva_cascata(False)
+        return updated_count, {self.model._meta.label: updated_count}
+
+    def undelete(self):
+        return self._set_attiva_cascata(True)
+
+class CategoriaManager(MP_NodeManager):
+    def get_queryset(self):
+        return CategoriaQuerySet(self.model, using=self._db)
+
+class CategoriaAttivaManager(CategoriaManager):
+    def get_queryset(self):
+        return super().get_queryset().filter(attiva=True)
+
+class Categoria(MP_Node):
+    # Campi identificativi e gerarchia legacy
+    old_id = models.CharField("ID Originale", max_length=22, unique=True, db_index=True)
+    descrizione = models.CharField("Descrizione", max_length=255)
+    # Campi contabili e di stato
+    rendiconto = models.BooleanField("Rendiconto", default=True)
+    gruppo_rendiconto = models.CharField("Gruppo Rendiconto", max_length=100, blank=True, null=True)
+    riclass_id = models.CharField("ID Riclassificazione", max_length=50, blank=True, null=True)
+    old_riclass_id = models.CharField("ID Riclassificazione", max_length=22, blank=True, null=True)
+    attiva = models.BooleanField("Attiva", default=False)
+    # Metadati
+    ordine = models.IntegerField("Ordine", default=0)
+    ins_user = models.CharField("Utente Inserimento", max_length=100, blank=True, null=True)
+    ins_ts = models.DateTimeField("Data Inserimento", blank=True, null=True)
+    mod_ts = models.DateTimeField("Data Modifica", blank=True, null=True)
+    del_ts = models.DateTimeField("Data Cancellazione", blank=True, null=True)
+    # Mantiene l'ordinamento originale del tuo sistema
+    node_order_by = ["ordine", "descrizione"]
+    objects = CategoriaManager()
+    attive = CategoriaAttivaManager()
+
+    def delete(self, using=None, keep_parents=False):
+        # Disattiva il nodo corrente e tutti i suoi discendenti in un'unica query SQL
+        Categoria.objects.filter(path__startswith=self.path).update(attiva=False)
+        self.attiva = False
+
+    def undelete(self, riattiva_antenati=True):
+        # Riattiva il nodo corrente e tutti i suoi discendenti
+        Categoria.objects.filter(path__startswith=self.path).update(attiva=True)
+        # Opzionale ma consigliato: riattiva anche le cartelle padre se erano disattivate
+        if riattiva_antenati:
+            self.get_ancestors().update(attiva=True)
+        self.attiva = True
+
+    def percorso_completo(self, separatore="/"):
+        # Prende tutti gli antenati in ordine dall'alto verso il basso + il nodo stesso
+        antenati = list(self.get_ancestors().values_list("descrizione", flat=True))
+        antenati.append(self.descrizione)
+        return separatore.join(filter(None, antenati))
+
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        User = get_user_model()
+        records = []
+        for old_record in old_records:
+            old_id = (old_record.get("id") or "").strip()
+            if not old_id:
+                return None
+            del_ts = (old_record.get("__del_ts") or "").strip()
+            parent_old_id = (old_record.get("parent_id") or "").strip()
+            campi_dati = {
+                "descrizione": (old_record.get("child_code") or "").strip(),
+                "ordine": int(old_record["_row_count"]) if str(old_record.get("_row_count", "")).isdigit() else 0,
+                "rendiconto": str(old_record.get("rendiconto", "true")).lower() in ("true", "t", "1"),
+                "gruppo_rendiconto": (old_record.get("gruppo_rendiconto") or "").strip() or None,
+                "riclass_id": (old_record.get("riclassificazione_id") or "").strip() or None,
+                "attiva": False if del_ts else True,}
+            esistente = cls.objects.filter(old_id=old_id).first()
+            nuovo_padre = cls.objects.filter(old_id=parent_old_id).first()
+            if esistente:
+                # 1. Aggiorna i campi descrittivi/contabili
+                for campo, valore in campi_dati.items():
+                    setattr(esistente, campo, valore)
+                esistente.save()
+                padre_attuale = esistente.get_parent()
+                if nuovo_padre and padre_attuale != nuovo_padre:
+                    esistente.move(nuovo_padre, pos="sorted-child" if cls.node_order_by else "last-child")
+                elif not nuovo_padre and padre_attuale is not None:
+                    # È diventata una root
+                    prima_root = cls.get_first_root_node()
+                    if prima_root and prima_root != esistente:
+                        esistente.move(prima_root, pos="sorted-sibling" if cls.node_order_by else "last-sibling")
+                return esistente
+            else:
+                # Crea il nuovo nodo nell'albero
+                campi_dati["old_id"] = old_id
+                if nuovo_padre:
+                    return nuovo_padre.add_child(**campi_dati)
+                else:
+                    return cls.add_root(**campi_dati)
+
+    def __str__(self):
+        return self.descrizione
 
     class Meta:
         managed = True
-        db_table = '"money"."categoria"'
+        db_table = 'money"."categoria'
         verbose_name = "Categoria"
         verbose_name_plural = "Categorie"
         # Ordina per nome di default, ma vedremo come ordinarle gerarchicamente nell'admin
-        ordering = ['nome']
-
-
-    def newPkeyValue(self):
-        uid = uuid.uuid1()
-        thr = threading.get_ident()
-        uidb = uuid.uuid3(uid, str(thr)).bytes
-        uidb64 = base64.urlsafe_b64encode(uidb).decode()[0:22]
-        return uidb64.replace('-', '_')
-
-    def save(self, *args, **kwargs):
-        # Esegue la tua routine dell'ID SOLO se è un nuovo record
-        if self._state.adding and not self.id:
-            self.id = self.newPkeyValue()
-        super().save(*args, **kwargs)
-
-    @property
-    def is_leaf(self):
-        """Ritorna True se la categoria non ha figli (è l'ultimo nodo)."""
-        return not self.children.exists()
-
-    @property
-    def nome_completo(self):
-        """Genera il percorso gerarchico completo: 'Root / Figlio / Nipote'."""
-        percorso = [self.nome]
-        corrente = self.parent
-        while corrente is not None:
-            percorso.insert(0, corrente.nome)
-            corrente = corrente.parent
-        return " / ".join(percorso)
-
-    def __str__(self):
-        return self.nome_completo
+        ordering = ['descrizione']
 
 class Soggetto(BaseModel):
-    denominazione = models.CharField(max_length=60,unique=True,)
+    denominazione = models.CharField(max_length=60)
     anagrafica = models.ForeignKey('rubrica.Anagrafica', models.PROTECT, blank=True, null=True)
-    categoria_abituale = models.ForeignKey('Categoria', models.PROTECT, blank=True, null=True)
+    categoria_abituale = models.ForeignKey('Categoria', models.PROTECT, blank=True, null=True,limit_choices_to={"attiva": True, "numchild": 0},)
     old_id = models.CharField(max_length=22, unique=True, null=True)
 
     @classmethod
@@ -89,14 +159,15 @@ class Soggetto(BaseModel):
                 record['denominazione'] = old_record['denominazione'].strip()
                 if old_record['anagrafica_id']:
                     record['anagrafica'] = mappa_anagrafiche[old_record['anagrafica_id']]
-                if old_record['categoria_id']:
-                    record['categoria_abituale'] = mappa_categorie[old_record['categoria_id']]
+                if old_record['categoria_abituale_id']:
+                    record['categoria_abituale'] = mappa_categorie[old_record['categoria_abituale_id']]
                 records.append(record)
             else:
                 print ('Cancellazione mettendo deleted??')
         istanzes = [cls(**dati) for dati in records]
         for istance in istanzes:
             cls.save(istance)
+
     def __str__(self):
         return f"{self.denominazione}"
 
@@ -443,7 +514,7 @@ class Movimento(models.Model):
 
 class CategoriaMovimento(models.Model):
     movimento = models.ForeignKey('Movimento', models.CASCADE)
-    categoria = models.ForeignKey(Categoria, models.PROTECT)
+    categoria = models.ForeignKey(Categoria, models.PROTECT,limit_choices_to={"attiva": True},)
     importo = models.DecimalField()
     note = models.TextField(blank=True, null=True)
 
@@ -480,7 +551,7 @@ class TipoConto(BaseModel):
     codice = models.CharField(max_length=15,unique=True)
     descrizione = models.CharField(max_length=40,unique=True)
     old_id = models.CharField(max_length=22, unique=True, null=True)
-    disponibilta = models.BooleanField()
+    disponibilita = models.BooleanField()
     is_tabellina = True
 
     @classmethod
@@ -526,7 +597,7 @@ class TipoConto(BaseModel):
 
     class Meta:
         managed = True
-        db_table = '"money"."tipo_conto"'
+        db_table = 'money"."tipo_conto'
         verbose_name = 'Tipo Conto'
         verbose_name_plural = 'Tipi Conto'
 

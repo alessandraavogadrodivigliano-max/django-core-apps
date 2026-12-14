@@ -10,10 +10,10 @@ from money.models import Mese
 from django.db import transaction
 
 class Command(BaseCommand):
-    help = "Importa Soggetti"
+    help = "Importa Mesi"
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/DatiDaTrasferire/mesi.csv')
+        doc = Path('/Users/ale/Desktop/DatiDaImportare/Money/mese.csv')
         with open(doc, 'r', encoding='utf-8') as f:
             reader = csv.DictReader(f,quotechar='"',skipinitialspace=True,delimiter=';')
             records = []

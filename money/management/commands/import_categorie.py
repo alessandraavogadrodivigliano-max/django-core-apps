@@ -1,70 +1,67 @@
-from pathlib import Path
-from django.core.management.base import BaseCommand
 import csv
+from decimal import Decimal, InvalidOperation
+from django.core.management.base import BaseCommand
+from django.utils.dateparse import parse_datetime
 from money.models import Categoria
-from django.db import transaction
+from pathlib import Path
 
 class Command(BaseCommand):
-    help = "Importa Categorie"
+    help = "Importa la gerarchia da file TSV Genropy in django-treebeard"
+
+    def parse_bool(self, val, default=False):
+        v = (val or "").strip().lower()
+        if v in ("true", "t", "1", "yes"):
+            return True
+        if v in ("false", "f", "0", "no"):
+            return False
+        return default
+
+    def parse_decimal(self, val):
+        v = (val or "").strip()
+        if not v:
+            return None
+        try:
+            return Decimal(v.replace(",", "."))
+        except InvalidOperation:
+            return None
 
     def handle(self, *args, **options):
-        doc = Path('/Users/ale/Desktop/categorie.csv')
+        doc = Path('/Users/ale/Desktop/DatiDaImportare/Money/categorie.csv')
+        rows = []
         with open(doc, 'r', encoding='utf-8') as f:
-            reader = csv.DictReader(f,quotechar='"',skipinitialspace=True,delimiter=';')
-            righe_csv = []
-            for row in reader:
-                righe_csv.append(row)
-        mappa_righe = {r['id']: r for r in righe_csv if r['id']}
+            # Usa DictReader sfruttando l'intestazione esatta
+            reader = csv.DictReader(f, delimiter=";")
+            for r in reader:
+                rows.append({
+                    "old_id": (r.get("id") or "").strip(),
+                    "parent_id": (r.get("parent_id") or "").strip(),
+                    "descrizione": (r.get("child_code") or "").strip(),
+                    "rendiconto": self.parse_bool(r.get("rendiconto"), default=True),
+                    "gruppo_rendiconto": (r.get("gruppo_rendiconto") or "").strip() or None,
+                    "old_riclass_id": (r.get("riclassificazione_id") or "").strip() or None,
+                    "ordine": int(r["_row_count"]) if (r.get("_row_count") or "").strip().isdigit() else 0,
+                    "level": int(r["level"]) if (r.get("level") or "").strip().isdigit() else 0,
+                    "ins_ts": parse_datetime((r.get("__ins_ts") or "").strip()),
+                    "mod_ts": parse_datetime((r.get("__mod_ts") or "").strip()),
+                })
 
-        righe_ordinate = []
-        nodi_visitati = set()
+        # Ordina per livello (padri prima dei figli) e poi per _row_count
+        rows.sort(key=lambda x: (x["level"], x["ordine"]))
 
-        # 3. Algoritmo di Ordinamento Topologico (Risoluzione delle dipendenze)
-        # 3. Algoritmo di Ordinamento Topologico (Risoluzione delle dipendenze)
-        def visita_nodo(id_nodo):
-            if id_nodo in nodi_visitati:
-                return
+        created_nodes = {}
 
-            riga = mappa_righe.get(id_nodo)
-            if not riga:
-                return  # Il nodo non esiste nel CSV
+        for item in rows:
+            parent_id = item.pop("parent_id")
+            item.pop("level")  # Gestito in automatico da Treebeard
 
-            # Se ha un padre ed è presente nel file CSV, risolviamo prima il padre
-            id_padre = riga.get('parent_id')
-            if id_padre and id_padre.strip():
-                if id_padre in mappa_righe:
-                    visita_nodo(id_padre)
+            parent_node = created_nodes.get(parent_id)
 
-            # Una volta che siamo sicuri che il padre è stato elaborato, aggiungiamo il figlio
-            if id_nodo not in nodi_visitati:
-                nodi_visitati.add(id_nodo)
-                righe_ordinate.append(riga)
+            if parent_node:
+                new_node = parent_node.add_child(**item)
+            else:
+                new_node = Categoria.add_root(**item)
 
-        # Eseguiamo la funzione su tutte le righe del CSV
-        for riga in righe_csv:
-            visita_nodo(riga['id'])
-        try:
-            with transaction.atomic():
-                contatore = 0
-                record = {}
-                for riga in righe_ordinate:
-                    record['nome'] = riga['child_code']
-                    record['old_id'] = riga['id']
-                    id_padre = riga.get('parent_id')
+            created_nodes[item["old_id"]] = new_node
 
-                    # Cerchiamo il padre nel database (è garantito che esista grazie all'ordinamento precedente)
-                    categoria_padre = None
-                    if id_padre:
-                        categoria_padre = Categoria.objects.get(old_id=id_padre)
-                    record['parent'] = None
-                    if categoria_padre:
-                        record['parent'] = categoria_padre
-                    Categoria.objects.get_or_create(
-                        nome=record['nome'],
-                        old_id=record['old_id'],
-                        parent=record['parent'],)
-                    contatore += 1
-                self.stdout.write(self.style.SUCCESS(f"Importazione completata! Create {contatore} nuove categorie."))
+        self.stdout.write(self.style.SUCCESS(f"Importati con successo {len(created_nodes)} nodi."))
 
-        except Exception as e:
-            self.stderr.write(self.style.ERROR(f"Errore durante il salvataggio sul DB: {e}"))
