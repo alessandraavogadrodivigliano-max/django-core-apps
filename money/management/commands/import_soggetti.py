@@ -8,7 +8,7 @@ from rubrica.models import Anagrafica
 from django.db import transaction
 
 class Command(BaseCommand):
-    help = "Importa Mesi"
+    help = "Importa Soggetti"
 
     def handle(self, *args, **options):
         doc = Path('/Users/ale/Desktop/DatiDaImportare/Money/soggetto.csv')

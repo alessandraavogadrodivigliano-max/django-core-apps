@@ -5,6 +5,7 @@ from django.db import models,transaction
 from django_currentuser.db.models import CurrentUserField
 from django.core.validators import MinLengthValidator
 from core.models import BaseModel
+from sistema.models import Contatore
 from decimal import Decimal
 from django.db.models.functions import Coalesce
 from datetime import date, timedelta
@@ -12,8 +13,10 @@ from django.db.models import Sum, Q, Window, F, Case, When, Value, DecimalField
 from django.contrib.postgres.fields import ArrayField
 from django.db.models.expressions import RawSQL
 from django.contrib.auth import get_user_model
+from django.utils.translation.reloader import translation_file_changed
 from rubrica.models import Anagrafica
 from treebeard.mp_tree import MP_Node,MP_NodeManager, MP_NodeQuerySet
+from datetime import date
 
 class CategoriaQuerySet(MP_NodeQuerySet):
 
@@ -33,12 +36,6 @@ class CategoriaQuerySet(MP_NodeQuerySet):
     def undelete(self):
         return self._set_attiva_cascata(True)
 
-    def delete(self):
-        updated_count = self._set_attiva_cascata(False)
-        return updated_count, {self.model._meta.label: updated_count}
-
-    def undelete(self):
-        return self._set_attiva_cascata(True)
 
 class CategoriaManager(MP_NodeManager):
     def get_queryset(self):
@@ -143,7 +140,8 @@ class Categoria(MP_Node):
 class Soggetto(BaseModel):
     denominazione = models.CharField(max_length=60)
     anagrafica = models.ForeignKey('rubrica.Anagrafica', models.PROTECT, blank=True, null=True)
-    categoria_abituale = models.ForeignKey('Categoria', models.PROTECT, blank=True, null=True,limit_choices_to={"attiva": True, "numchild": 0},)
+    categoria_abituale = models.ForeignKey('Categoria', models.PROTECT, blank=True, null=True,limit_choices_to={"attiva": True, "numchild": 0},
+                                           verbose_name="Categoria abituale")
     old_id = models.CharField(max_length=22, unique=True, null=True)
 
     @classmethod
@@ -173,7 +171,7 @@ class Soggetto(BaseModel):
 
     class Meta:
         managed = True
-        db_table = '"money"."soggetto"'
+        db_table = 'money"."soggetto'
         verbose_name = 'Soggetto'
         verbose_name_plural = 'Soggetti'
         ordering = ['denominazione']
@@ -402,28 +400,80 @@ class Mese(BaseModel):
                 giorno_info.numeri_liberi.append(numero)
         giorno_info.save()
 
-class DistintaAccorpamento(models.Model):
-    nome = models.CharField(max_length=150)
-    data = models.DateField(verbose_name="Data Addebito/Accredito")
-    conto_addebito = models.ForeignKey(Conto, on_delete=models.PROTECT, verbose_name="Conto di Regolazione Finanziaria",
-        help_text="Il conto su cui passerà l'estratto conto complessivo")
+class Riconciliazione(models.Model):
+    contatore = models.CharField(max_length=150)
+    data = models.DateField(verbose_name="Dal", blank=True, null=True)
+    descrizione =  models.CharField(max_length=40, blank=True, null=True)
+    dal = models.DateField(verbose_name="Dal", blank=True, null=True)
+    al = models.DateField(verbose_name="al", blank=True, null=True)
+    conto = models.ForeignKey(Conto, on_delete=models.PROTECT, verbose_name="Conto di Regolazione Finanziaria",
+                                       help_text="Il conto su cui passerà l'estratto conto complessivo")
+    note = models.TextField(blank=True, null=True)
     old_id = models.CharField(max_length=22, unique=True, null=True)
+
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        mappa_Conti = {obj.old_id: obj for obj in Conto.objects.all()}
+        records = []
+        for old_record in old_records:
+            if modo == 'I' or modo == 'M':
+                record = {}
+                record['data'] = date.fromisoformat(old_record['al'])
+                record['dal'] = date.fromisoformat(old_record['dal'])
+                record['al'] = date.fromisoformat(old_record['al'])
+                record['descrizione'] = old_record['descrizione']
+                record['conto'] =  mappa_Conti[old_record['conto_id']]
+                record['old_id'] = old_record['id']
+                records.append(record)
+            else:
+                print('Cancellazione mettendo deleted??')
+        istanzes = [cls(**dati) for dati in records]
+        for istance in istanzes:
+            cls.save(istance)
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if not self.contatore:
+                print (self.data)
+                contatore = Contatore.getNumero('RC',self.data)
+                self.contatore = '%s.%s' % (self.data.year, str(contatore).zfill(5))
+            super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.contatore:
+                numero = self.contatore[-6:]
+                Contatore.rilasciaNumero('RC',self.data,self.contatore)
+            super().delete(*args, **kwargs)
 
     class Meta:
         managed = True
-        db_table = '"money"."distinta_accorpamento"' #ex riconciliazione
-        verbose_name = "Accorpamento Movimenti"
-        verbose_name_plural = "Accorpamenti Movimenti"
+        db_table = 'money"."riconciliazione' #ex riconciliazione
+        verbose_name = "Riconciliazione"
+        verbose_name_plural = "Riconciliazioni"
 
-    def __str__(self):
-        return f"{self.nome} del {self.data} ({self.conto_addebito.denominazione})"
-
-    @property
-    def totale_accorpato(self) -> Decimal:
-        """Calcola in tempo reale la somma dei micro-movimenti inclusi"""
-
-        return self.movimenti_inclusi.aggregate(
-            tot=Coalesce(Sum('importo'), Decimal('0.00')))['tot']
+#class DistintaAccorpamento(models.Model):
+#    nome = models.CharField(max_length=150)
+#    data = models.DateField(verbose_name="Data Addebito/Accredito")
+#    conto_addebito = models.ForeignKey(Conto, on_delete=models.PROTECT, verbose_name="Conto di Regolazione Finanziaria",
+#        help_text="Il conto su cui passerà l'estratto conto complessivo")
+#    old_id = models.CharField(max_length=22, unique=True, null=True)
+#
+#    class Meta:
+#        managed = True
+#        db_table = 'money"."distinta_accorpamento' #ex riconciliazione
+#        verbose_name = "Accorpamento Movimenti"
+#        verbose_name_plural = "Accorpamenti Movimenti"
+#
+#    def __str__(self):
+#        return f"{self.nome} del {self.data} ({self.conto_addebito.denominazione})"
+#
+#    @property
+#    def totale_accorpato(self) -> Decimal:
+#        """Calcola in tempo reale la somma dei micro-movimenti inclusi"""
+#
+#        return self.movimenti_inclusi.aggregate(
+#            tot=Coalesce(Sum('importo'), Decimal('0.00')))['tot']
 
 class Movimento(models.Model):
     TIPO_CHOICES = [('I', 'INCASSO'), ('P', 'PAGAMEMTO'), ('T', 'TRASFERIMENTO'), ]
@@ -431,14 +481,14 @@ class Movimento(models.Model):
     data = models.DateField()
     tipo = models.CharField(max_length=1, choices=TIPO_CHOICES)
     conto = models.ForeignKey('Conto',models.PROTECT,related_name='movimenti_principali',verbose_name="Conto",db_index=True)
-    #conto_destinazione = models.ForeignKey(Conto,on_delete=models.PROTECT,related_name='trasferimenti_ricevuti',null=True,blank=True,
-        #verbose_name="Conto di Destinazione (Ricevente)",db_index=True)
+    conto_trasferimento = models.ForeignKey(Conto,on_delete=models.PROTECT,related_name='trasferimenti_ricevuti',null=True,blank=True,
+        verbose_name="Conto di Destinazione (Ricevente)",db_index=True)
     soggetto = models.ForeignKey('Soggetto', models.PROTECT, blank=True, null=True)
     mese = models.ForeignKey('Mese', models.PROTECT, blank=True, null=True)
     segno = models.BigIntegerField(blank=True, null=True)
     importo = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
-    accorpamento = models.ForeignKey(DistintaAccorpamento,on_delete=models.SET_NULL,null=True,blank=True,related_name='movimenti_inclusi',
-        verbose_name="Accorpato in") #ex riconciliazione
+    riconciliazione = models.ForeignKey(Riconciliazione,on_delete=models.SET_NULL,null=True,blank=True,related_name='movimenti_riconciliati',
+        verbose_name="Riconciliato in") #ex riconciliazione
 
     note = models.TextField(blank=True, null=True)
     old_conto_id = models.CharField(max_length=22, blank=True, null=True)
@@ -456,6 +506,49 @@ class Movimento(models.Model):
         db_table = '"money"."movimento"'
         verbose_name = 'Movimenti'
         verbose_name_plural = 'Movimento'
+
+    @classmethod
+    def aggiornaDaLog(cls, modo, old_records):
+        records = []
+        mappa_Soggetti = {obj.old_id: obj for obj in Soggetto.objects.all()}
+        mappa_Conti = {obj.old_id: obj for obj in Conto.objects.all()}
+        mappa_Mesi = {obj.old_id: obj for obj in Mese.objects.all()}
+        mappa_riconciliazioni = {obj.old_id: obj for obj in Riconciliazione.objects.all()}
+        trasferimenti = {}
+        for old_record in old_records:
+            if modo == 'I' or modo == 'M':
+                if old_record['trasferimento_id']:
+                    if old_record['trasferimento_id'] not in trasferimenti.keys():
+                        trasferimenti[old_record['trasferimento_id']] = []
+                    trasferimenti[old_record['trasferimento_id']].append(old_record)
+
+                record ={}
+                record['contatore'] = old_record['contatore'].strip()
+                record['tipo'] = old_record['tipo'].strip()
+                data_mov = old_record['data'].strip().split('-')
+                record['data'] = date(int(data_mov[0]), int(data_mov[1]), int(data_mov[2]))
+                record['conto'] = mappa_Conti[old_record['conto_id']]
+                record['soggetto'] = mappa_Soggetti[old_record['soggetto_id']] if old_record['soggetto_id'] else None
+                record['mese'] = mappa_Mesi[old_record['mese_id']]
+                record['segno'] = old_record['segno']
+                record['importo'] = old_record['valore']
+                if old_record['riconciliazione_id']:
+                    record['accorpamento'] = mappa_riconciliazioni[old_record['riconciliazione_id']] if old_record[
+                        'riconciliazione_id'] else None
+                if old_record['conto_trasferimento_id']:
+                    record['conto_destinazione'] = mappa_Conti[old_record['conto_trasferimento_id']]
+                record['note'] = old_record['note']
+                record['old_conto_id'] = old_record['conto_id']
+                record['old_soggetto_id'] = old_record['soggetto_id']
+                record['old_mese_id'] = old_record['mese_id']
+                record['old_riconciliazione_id'] = old_record['riconciliazione_id'] if old_record['riconciliazione_id'] else None
+                records.append(record)
+            else:
+                print ('Cancellazione mettendo deleted??')
+        print (trasferimenti)
+        #istanzes = [cls(**dati) for dati in records]
+        #for istance in istanzes:
+        #    cls.save(istance)
 
 
     def calcola_saldoalmovimento(self) -> Decimal:

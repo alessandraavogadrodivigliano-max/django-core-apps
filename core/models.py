@@ -23,7 +23,6 @@ class BaseModel(SafeDeleteModel):
     objects = SafeDeleteManager()
 
     def save(self, *args, **kwargs):
-        # Esegue la tua routine dell'ID SOLO se è un nuovo record
         current_user = get_current_user()
         if self._state.adding and not self.id:
             self.ins_user = current_user

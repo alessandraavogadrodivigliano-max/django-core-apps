@@ -1,7 +1,7 @@
 from django.contrib import admin,messages
 from unfold.admin import ModelAdmin,TabularInline
 from .models import (Categoria, Soggetto, TipoConto, TabellinaMoney, Mese, Conto, Movimento,
-                      Trasferimento, DistintaAccorpamento, CategoriaMovimento)
+                      Trasferimento, CategoriaMovimento)
 from .forms import MovimentoForm,TrasferimentoForm,CategoriaMovimentoInlineForm,CategoriaMovimentoInLineFormSet
 from safedelete.admin import SafeDeleteAdminFilter, highlight_deleted
 from django.urls import reverse
@@ -275,10 +275,10 @@ class TipoContoAdmin(TornaA_ServizioMixin,BaseTabellaAdmin):
 #
 #    visualizza_saldo_progressivo.short_description = "Saldo Progressivo"
 #
-class DistintaAccorpamentoInline(TabularInline):
-    model = DistintaAccorpamento
-    list_display = ('data', 'nome', highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
-    list_display_links = ('data','nome')
+#class DistintaAccorpamentoInline(TabularInline):
+#    model = DistintaAccorpamento
+#    list_display = ('data', 'nome', highlight_deleted)  # Colonne da mostrare nella tabella di riepilogo
+#    list_display_links = ('data','nome')
 
 
 class MovimentoFlessibileFormSet(BaseInlineFormSet):
@@ -348,27 +348,6 @@ class MovimentoFlessibileFormSet(BaseInlineFormSet):
         if not hasattr(self, 'new_objects'):
             self.new_objects = []
         return self.new_objects
-
-class MovimentoDatasetAdmin(ModelAdmin):
-    model = Movimento
-    list_display = ["data", "tipo", "soggetto",]
-    list_display_links = ["data", "tipo"]  # Cliccando apre la Form di MovimentoAdmin!
-    search_fields = ["data"]
-    list_per_page = 25
-
-    @unfold_display(description="Importo")
-    def importo_fmt(self, obj):
-        color = "text-emerald-600" if obj.importo >= 0 else "text-red-600"
-        return format_html('<span class="font-mono font-medium {}">€ {}</span>', color, obj.importo)
-
-
-class MovimentoDataset(BaseDataset):
-    model = Movimento
-    model_admin = MovimentoDatasetAdmin
-
-    def get_queryset(self):
-        # Filtra automaticamente solo i movimenti del Conto aperto in quel momento
-        return super().get_queryset().filter(conto=self.extra_context["object"])
 
 class MovimentoInline(TabularInline):
     model = Movimento
@@ -677,10 +656,9 @@ class MovimentoAdmin(BaseArchivioAdmin):
             return HttpResponse("")
 
         # Rigeneriamo il queryset delle categorie foglia per l'inline (la stessa logica dell'admin)
-        subquery_figli = Categoria.objects.filter(parent_id=OuterRef('id'))
-        qs = Categoria.objects.filter(~Exists(subquery_figli))
-        categorie_ordinate = sorted(list(qs), key=lambda x: x.nome_completo)
-
+        qs = Categoria.objects.filter(id=categoria_abituale.id)
+        categorie_ordinate = sorted(list(qs), key=lambda x: x.descrizione)
+        print (categorie_ordinate)
         # Determina gli attributi reali della prima select dell'inline recuperati dinamicamente nei passaggi precedenti
         # Modifica i prefissi se differiscono da categoriamovimento_set
         html_select = ('<select name="categoriamovimento_set-0-categoria" '
@@ -690,7 +668,7 @@ class MovimentoAdmin(BaseArchivioAdmin):
 
         for cat in categorie_ordinate:
             is_selected = 'selected' if categoria_abituale and cat.id == categoria_abituale.id else ''
-            html_select += f'<option value="{cat.id}" {is_selected}>{cat.nome_completo}</option>'
+            html_select += f'<option value="{cat.id}" {is_selected}>{cat.percorso_completo()}</option>'
         html_select += '</select>'
 
         # TRUCCO HTMX: Se c'è una categoria abituale, compiliamo in modo asincrono anche l'importo della riga inline (OOB Swap)
@@ -714,110 +692,110 @@ class TrasferimentoAdmin(BaseArchivioAdmin):
     search_fields = ('note',)
     show_back_button = False
     change_form_show_cancel_button = True
-    form = TrasferimentoForm
+    #form = TrasferimentoForm
     # Mostriamo i campi perfetti per un giroconto. Il campo "tipo" non serve
     # perché lo forzeremo noi a TRASFERIMENTO nel backend.˙
     fields = ('conto_da','tipo','data', 'conto_a', 'importo', 'note')
-    formfield_overrides = {
-        # Modifica il widget per TUTTI i TextField di questo modello
-        models.TextField: {
-            "widget": Textarea(attrs={"rows": 3,
-            "class": "w-full rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500 text-sm dark:bg-gray-900 dark:border-gray-700"})},
-        models.DateField: {
-            "widget": DateInput(attrs={"type": "date","class": "vDateField", })},}
+    #formfield_overrides = {
+    #    # Modifica il widget per TUTTI i TextField di questo modello
+    #    models.TextField: {
+    #        "widget": Textarea(attrs={"rows": 3,
+    #        "class": "w-full rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500 text-sm dark:bg-gray-900 dark:border-gray-700"})},
+    #    models.DateField: {
+    #        "widget": DateInput(attrs={"type": "date","class": "vDateField", })},}
 
-    def get_queryset(self, request):
-        """Mostra SOLO i trasferimenti in questa lista"""
-        qs = super().get_queryset(request)
-        return qs.filter(tipo='T')
+    #def get_queryset(self, request):
+    #    """Mostra SOLO i trasferimenti in questa lista"""
+    #    qs = super().get_queryset(request)
+    #    return qs.filter(tipo='T')
 
-    def get_changeform_initial_data(self, request):
-        """ Cattura i parametri GET dall'URL (?conto=...) e li imposta come valori iniziali """
-        initial = super().get_changeform_initial_data(request)
-        # Se 'conto' è presente nei parametri URL dell'aggiunta, lo passiamo al form
-        if "conto" in request.GET:
-            initial["conto"] = request.GET.get("conto")
-            print ('initial',initial["conto"])
-        return initial
+    #def get_changeform_initial_data(self, request):
+    #    """ Cattura i parametri GET dall'URL (?conto=...) e li imposta come valori iniziali """
+    #    initial = super().get_changeform_initial_data(request)
+    #    # Se 'conto' è presente nei parametri URL dell'aggiunta, lo passiamo al form
+    #    if "conto" in request.GET:
+    #        initial["conto"] = request.GET.get("conto")
+    #        print ('initial',initial["conto"])
+    #    return initial
 
-    def changelist_view(self, request, extra_context=None):
-        conto_id = request.GET.get('conto')
-        print ('changelist_view',conto_id,extra_context)
-        print (request.path)
-        if conto_id:
-            return HttpResponseRedirect(reverse('admin:money_conto_change', args=[conto_id]))
-        return super().changelist_view(request, extra_context)
+    #def changelist_view(self, request, extra_context=None):
+    #    conto_id = request.GET.get('conto')
+    #    print ('changelist_view',conto_id,extra_context)
+    #    print (request.path)
+    #    if conto_id:
+    #        return HttpResponseRedirect(reverse('admin:money_conto_change', args=[conto_id]))
+    #    return super().changelist_view(request, extra_context)
 
 
-    def formfield_for_choice_field(self, db_field, request, **kwargs):
-        """Rimuove l'opzione 'Trasferimento' dal menu a tendina"""
-        if db_field.name == "tipo":kwargs['choices'] = [('T', 'TRASFERIMENTO')]
-        return super().formfield_for_choice_field(db_field, request, **kwargs)
+    #def formfield_for_choice_field(self, db_field, request, **kwargs):
+    #    """Rimuove l'opzione 'Trasferimento' dal menu a tendina"""
+    #    if db_field.name == "tipo":kwargs['choices'] = [('T', 'TRASFERIMENTO')]
+    #    return super().formfield_for_choice_field(db_field, request, **kwargs)
+#
+    #def get_readonly_fields(self, request, obj=None):
+    #    # Partiamo da una lista vuota o dai tuoi campi globali in sola lettura
+    #    readonly_fields = []
+    #    print ('passo dall get_readonly_fields',obj)
+    #    # Se 'obj' ESISTE (siamo in fase di MODIFICA)
+    #    if obj is not None:
+    #        # Blocchiamo sia il conto che gli altri campi desiderati
+    #        return ["conto", "tipo",'data']
+    #    # Se 'obj' è None (siamo in fase di CREAZIONE), non passiamo "conto" qui
+    #    return readonly_fields
 
-    def get_readonly_fields(self, request, obj=None):
-        # Partiamo da una lista vuota o dai tuoi campi globali in sola lettura
-        readonly_fields = []
-        print ('passo dall get_readonly_fields',obj)
-        # Se 'obj' ESISTE (siamo in fase di MODIFICA)
-        if obj is not None:
-            # Blocchiamo sia il conto che gli altri campi desiderati
-            return ["conto", "tipo",'data']
-        # Se 'obj' è None (siamo in fase di CREAZIONE), non passiamo "conto" qui
-        return readonly_fields
+    #def add_view(self, request, form_url="", extra_context=None):
+    #    print('passo add_view',extra_context)
+    #    extra_context = extra_context or {}
+    #    extra_context["show_back_button"] = False
+    #    return super().add_view(request, form_url, extra_context=extra_context)
 
-    def add_view(self, request, form_url="", extra_context=None):
-        print('passo add_view',extra_context)
-        extra_context = extra_context or {}
-        extra_context["show_back_button"] = False
-        return super().add_view(request, form_url, extra_context=extra_context)
-
-    def change_view(self, request, object_id, form_url="", extra_context=None):
-        print('passo change_view')
-        extra_context = extra_context or {}
-        extra_context["show_back_button"] = False
-        return super().change_view(request, object_id, form_url, extra_context=extra_context)
+    #def change_view(self, request, object_id, form_url="", extra_context=None):
+    #    print('passo change_view')
+    #    extra_context = extra_context or {}
+    #    extra_context["show_back_button"] = False
+    #    return super().change_view(request, object_id, form_url, extra_context=extra_context)
 
     # --- FUNZIONE DI UTILITÀ PER TROVARE L'URL DEL CONTO ---
-    def get_conto_back_url(self, request, obj=None):
-        """Calcola l'URL del conto sia in fase di add (da GET) che di change (da oggetto)"""
-        # Se siamo in modifica e l'oggetto ha un conto
-        if obj and hasattr(obj, 'conto') and obj.conto:
-            return reverse("admin:money_conto_change", args=[obj.conto.pk])
-        # Se siamo in inserimento, cerchiamo il parametro ?conto= nell'URL
-        conto_id = request.GET.get("conto")
-        if conto_id:
-            return reverse("admin:money_conto_change", args=[conto_id])
-        # Fallback se non si trova nulla
-        return reverse("admin:money_movimento_changelist")
+    #def get_conto_back_url(self, request, obj=None):
+    #    """Calcola l'URL del conto sia in fase di add (da GET) che di change (da oggetto)"""
+    #    # Se siamo in modifica e l'oggetto ha un conto
+    #    if obj and hasattr(obj, 'conto') and obj.conto:
+    #        return reverse("admin:money_conto_change", args=[obj.conto.pk])
+    #    # Se siamo in inserimento, cerchiamo il parametro ?conto= nell'URL
+    #    conto_id = request.GET.get("conto")
+    #    if conto_id:
+    #        return reverse("admin:money_conto_change", args=[conto_id])
+    #    # Fallback se non si trova nulla
+    #    return reverse("admin:money_movimento_changelist")
 
-    def get_preserved_filters(self, request):
-        """Memorizza l'ID del conto nei filtri interni per passarlo al pulsante Annulla"""
-        conto_id = request.GET.get('conto')
-        if conto_id:
-            return urlencode({'_changelist_filters': f"conto={conto_id}"})
-        return super().get_preserved_filters(request)
+    #def get_preserved_filters(self, request):
+    #    """Memorizza l'ID del conto nei filtri interni per passarlo al pulsante Annulla"""
+    #    conto_id = request.GET.get('conto')
+    #    if conto_id:
+    #        return urlencode({'_changelist_filters': f"conto={conto_id}"})
+    #    return super().get_preserved_filters(request)
 
-    def changelist_view(self, request, extra_context=None):
-        conto_id = request.GET.get('conto')
-        print ('changelist_view',conto_id,extra_context)
-        print (request.path)
-        if conto_id:
-            return HttpResponseRedirect(reverse('admin:money_conto_change', args=[conto_id]))
-        return super().changelist_view(request, extra_context)
+    #def changelist_view(self, request, extra_context=None):
+    #    conto_id = request.GET.get('conto')
+    #    print ('changelist_view',conto_id,extra_context)
+    #    print (request.path)
+    #    if conto_id:
+    #        return HttpResponseRedirect(reverse('admin:money_conto_change', args=[conto_id]))
+    #    return super().changelist_view(request, extra_context)
+#
 
-
-    def response_add(self, request, obj, post_url_continue=None):
-        """Reindirizza al conto dopo la CREAZIONE di un trasferimento"""
-        conto_id = request.GET.get('conto') or getattr(obj, 'conto_id', None)
-        if conto_id:
-            return HttpResponseRedirect(reverse('admin:money_conto_change', args=[conto_id]))
-        return super().response_add(request, obj, post_url_continue)
-
-    def response_change(self, request, obj):
-        """Reindirizza al conto dopo la MODIFICA di un trasferimento"""
-        if getattr(obj, 'conto_id', None):
-            return HttpResponseRedirect(reverse('admin:money_conto_change', args=[obj.conto.pk]))
-        return super().response_change(request, obj)
+    #def response_add(self, request, obj, post_url_continue=None):
+    #    """Reindirizza al conto dopo la CREAZIONE di un trasferimento"""
+    #    conto_id = request.GET.get('conto') or getattr(obj, 'conto_id', None)
+    #    if conto_id:
+    #        return HttpResponseRedirect(reverse('admin:money_conto_change', args=[conto_id]))
+    #    return super().response_add(request, obj, post_url_continue)
+#
+    #def response_change(self, request, obj):
+    #    """Reindirizza al conto dopo la MODIFICA di un trasferimento"""
+    #    if getattr(obj, 'conto_id', None):
+    #        return HttpResponseRedirect(reverse('admin:money_conto_change', args=[obj.conto.pk]))
+    #    return super().response_change(request, obj)
 
 
 # @admin.register(EstrattoContoProxy)
@@ -1033,6 +1011,32 @@ class TrasferimentoAdmin(BaseArchivioAdmin):
 #         self.request = request
 #         return super().changelist_view(request, extra_context=extra_context)
 
+class StatoContoFilter(admin.SimpleListFilter):
+    title = "Stato conto"
+    parameter_name = "stato"
+
+    def lookups(self, request, model_admin):
+        return (("attivi", "Attivi"),("chiusi", "Chiusi"),("tutti", "Tutti"),)
+
+    def choices(self, changelist):
+        for lookup, title in self.lookup_choices:
+            yield {
+                "selected": self.value() == lookup
+                or (self.value() is None and lookup == "attivi"),
+                "query_string": changelist.get_query_string(
+                    {self.parameter_name: lookup}
+                ),
+                "display": title,
+            }
+
+    def queryset(self, request, queryset):
+        # Default (None) o "attivi": filtra chiuso=False
+        if self.value() is None or self.value() == "attivi":
+            return queryset.filter(chiuso=False)
+        if self.value() == "chiusi":
+            return queryset.filter(chiuso=True)
+        return queryset
+
 
 @admin.register(Conto)
 class ContoAdmin(BaseArchivioAdmin):
@@ -1041,7 +1045,7 @@ class ContoAdmin(BaseArchivioAdmin):
     inlines = [MovimentoInline]
     actions_detail = ["aggiungi_movimento"]
     list_display_links = ('denominazione',) # Campi cliccabili per entrare nella modifica
-    list_filter = (SafeDeleteAdminFilter,'chiuso',)
+    list_filter = (SafeDeleteAdminFilter,StatoContoFilter,)
     search_fields = ('denominazione',) # Barra di ricerca (cerca nel titolo o nel nome dell'autore correlato)
     list_per_page = 16 # Paginazione automatica a 25 elementi per pagina
     fieldsets = [
@@ -1056,7 +1060,7 @@ class ContoAdmin(BaseArchivioAdmin):
     @unfold_action(description="Nuovo Movimento", icon="add")
     def aggiungi_movimento(self, request, object_id):
         url = reverse_lazy("admin:money_movimento_add")
-        return redirect(f"{url}?conto={object_id}")
+        return redirect(f"{url}?conto={object_id}&lock_conto=1")
 
     @unfold_display(description="Stato", label={"Attivo": "success", "Chiuso": "danger"})
 

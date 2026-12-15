@@ -14,6 +14,7 @@ class MovimentoForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         # Estraiamo il conto_id passato dall'admin
         super().__init__(*args, **kwargs)
+        print(self.fields)
         if 'conto_id' not in self.fields:
             conto_id = None
             if 'initial' in kwargs.keys():
@@ -26,12 +27,13 @@ class MovimentoForm(forms.ModelForm):
                 # Rendiamo il campo disabilitato (Unfold lo renderizzerà bloccato)
                 self.fields['conto'].widget.attrs['readonly'] = True
                 self.fields['conto'].widget.attrs['class'] = 'unfold-select'
-        #self.fields['soggetto'].widget.attrs.update({
-        #    'hx-get': '/admin/get-inline-categoria/', # L'endpoint che restituirà l'HTML [1, 6]
-        #    'hx-trigger': 'change',                    # Scatta quando cambia il soggetto [1]
-        #    'hx-target': '#id_categorie-0-categoria', # Bersaglio: la select della prima inline [1, 5]
-        #    'hx-swap': 'outerHTML',                    # Sostituisce l'intero tag select con quello nuovo [1, 5]
-        #})
+
+        self.fields['soggetto'].widget.attrs.update({
+            'hx-get': '/admin/get-inline-categoria/', # L'endpoint che restituirà l'HTML [1, 6]
+            'hx-trigger': 'change',                    # Scatta quando cambia il soggetto [1]
+            'hx-target': '#id_categorie-0-categoria', # Bersaglio: la select della prima inline [1, 5]
+            'hx-swap': 'outerHTML',                    # Sostituisce l'intero tag select con quello nuovo [1, 5]
+        })
 
     def clean(self):
         cleaned_data = super().clean()
